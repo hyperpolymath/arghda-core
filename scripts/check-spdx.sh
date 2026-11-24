@@ -30,6 +30,7 @@ excluded() {
     bun.lock | deno.lock | pnpm-lock.yaml) return 0 ;;  # tool-generated JS lockfiles (LANGUAGE-POLICY 1.4)
     LICENSES/*) return 0 ;;                     # canonical SPDX licence texts (REUSE dir)
     target/* | tests/fixtures/*) return 0 ;;   # build output / Agda test-input data
+    .github/labels.json | .github/label-classifier.json) return 0 ;;  # I-JSON/JCS data: no comment syntax
     *) return 1 ;;
   esac
 }
