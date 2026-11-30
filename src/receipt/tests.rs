@@ -481,3 +481,48 @@ fn derived_proven_implies_the_receipt_rule() {
     // Exactly the two clean lint packs, current, matching, `proven`.
     assert_eq!(proven, 2);
 }
+
+// ---- (axioms …) carries into the verdict (audit 2026-11-30, gap (a)) ----
+
+#[test]
+fn a_debt_axiom_under_a_proven_verdict_is_refused() {
+    // PROOF-POLICY §5: a result resting on a named axiom is
+    // proven-with-postulates, never proven, and §8.4: a non-`c` axiom stops a
+    // leg counting. A receipt that says `proven` and lists a debt axiom
+    // contradicts itself, so the reader refuses it.
+    let src = deed(
+        &format!(":verdict proven {CLEAN} (axioms (axiom :name \"funext\" :disposition debt))"),
+        "current",
+    );
+    let err = ReceiptDeed::parse(&src).unwrap_err();
+    assert!(format!("{err:#}").contains("debt"), "{err:#}");
+}
+
+#[test]
+fn a_recorded_axiom_caps_the_verdict_at_postulated() {
+    for disp in ["c", "b"] {
+        let d = derive(&format!(
+            ":verdict proven {CLEAN} (axioms (axiom :name \"propext\" :disposition {disp}))"
+        ));
+        assert_eq!(d.verdict, Verdict::Postulated, "disposition {disp}");
+    }
+}
+
+#[test]
+fn an_empty_axioms_clause_leaves_proven() {
+    let d = derive(&format!(":verdict proven {CLEAN} (axioms)"));
+    assert_eq!(d.verdict, Verdict::Proven);
+}
+
+#[test]
+fn a_malformed_axiom_entry_is_refused() {
+    for bad in [
+        "(axioms (axiom :name \"x\" :disposition maybe))",
+        "(axioms (axiom :disposition c))",
+        "(axioms (axiom :name \"x\" :disposition c :extra 1))",
+        "(axioms (other :name \"x\"))",
+    ] {
+        let src = deed(&format!(":verdict postulated {CLEAN} {bad}"), "current");
+        assert!(ReceiptDeed::parse(&src).is_err(), "accepted: {bad}");
+    }
+}

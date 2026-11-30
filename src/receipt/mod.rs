@@ -92,6 +92,24 @@ pub struct Receipt {
     pub manifest: Vec<(String, String)>,
     pub verdict: Option<Verdict>,
     pub lint: Option<LintEvidence>,
+    /// The `(axioms …)` entries, in order. Empty when the clause is absent
+    /// or empty: `(axioms)` records that the checker reported none.
+    pub axioms: Vec<Axiom>,
+}
+
+/// Disposition of a reported axiom (TRUSTED-BASE-REDUCTION-POLICY).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AxiomDisposition {
+    C,
+    B,
+    Debt,
+}
+
+/// One `(axiom :name "…" :disposition c|b|debt)` entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Axiom {
+    pub name: String,
+    pub disposition: AxiomDisposition,
 }
 
 /// One `(leg …)`: a prover's receipts for a claim.
@@ -493,10 +511,15 @@ fn read_receipt(sx: &Sx, profile: Profile, prover: &str) -> Result<Receipt> {
         }
         None => Vec::new(),
     };
-    let axioms = form.clauses_named("axioms").len();
-    if axioms > 1 {
+    let axiom_clauses = form.clauses_named("axioms");
+    if axiom_clauses.len() > 1 {
         bail!("a receipt has more than one (axioms …)");
     }
+    let axioms = axiom_clauses.len();
+    let axiom_list = match axiom_clauses.first() {
+        Some(a) => read_axioms(a)?,
+        None => Vec::new(),
+    };
     if state == ReceiptState::Current {
         if inputs_sha256.is_none() || manifest.is_empty() {
             bail!("a current receipt needs :inputs-sha256 and (inputs-manifest …)");
@@ -511,6 +534,20 @@ fn read_receipt(sx: &Sx, profile: Profile, prover: &str) -> Result<Receipt> {
         bail!("a receipt has more than one (lint …)");
     }
     let lint = lints.first().map(|l| read_lint(l)).transpose()?;
+    // PROOF-POLICY §5 and §8.4: a result that rests on a named axiom is at
+    // best proven-with-postulates, and a `debt` axiom stops the leg counting.
+    // A receipt that records `:verdict proven` beside a debt axiom
+    // contradicts itself; refuse it rather than pick one of the two.
+    if verdict == Some(Verdict::Proven)
+        && axiom_list
+            .iter()
+            .any(|a| a.disposition == AxiomDisposition::Debt)
+    {
+        bail!(
+            "a receipt records :verdict proven but lists a debt axiom; a result \
+             resting on an axiom is never proven (PROOF-POLICY §5)"
+        );
+    }
     Ok(Receipt {
         run,
         commit,
@@ -522,7 +559,37 @@ fn read_receipt(sx: &Sx, profile: Profile, prover: &str) -> Result<Receipt> {
         manifest,
         verdict,
         lint,
+        axioms: axiom_list,
     })
+}
+
+/// Read `(axioms (axiom :name "…" :disposition c|b|debt) …)`. Fail closed on
+/// any other entry, field or disposition.
+fn read_axioms(sx: &Sx) -> Result<Vec<Axiom>> {
+    let form = Form::of(sx)?;
+    closed(&form, &[], &["axiom"])?;
+    let mut out = Vec::new();
+    for a in form.clauses_named("axiom") {
+        let af = Form::of(a)?;
+        closed(&af, &["name", "disposition"], &[])?;
+        let name = af
+            .str("name")?
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .context("(axiom …) needs a non-blank :name")?
+            .to_string();
+        let disposition = match af
+            .sym("disposition")?
+            .context("(axiom …) needs :disposition")?
+        {
+            "c" => AxiomDisposition::C,
+            "b" => AxiomDisposition::B,
+            "debt" => AxiomDisposition::Debt,
+            s => bail!("(axiom …): unknown :disposition `{s}`"),
+        };
+        out.push(Axiom { name, disposition });
+    }
+    Ok(out)
 }
 
 impl ReceiptDeed {
@@ -685,7 +752,12 @@ impl ReceiptDeed {
         let Some(lint) = &r.lint else {
             return Derivation::unknown(Why::NoLintEvidence);
         };
-        let capped = cap_by_lints(verdict, lint.findings.iter().map(|f| f.rule.as_str()));
+        let mut capped = cap_by_lints(verdict, lint.findings.iter().map(|f| f.rule.as_str()));
+        // A recorded axiom caps the result at proven-with-postulates (§5),
+        // whatever the recorded verdict says.
+        if !r.axioms.is_empty() && capped == Verdict::Proven {
+            capped = Verdict::Postulated;
+        }
         let blocks: Vec<String> = lint
             .findings
             .iter()
