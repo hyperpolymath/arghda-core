@@ -64,7 +64,24 @@ impl Dispatch {
     /// identical regardless of route.
     pub fn run(&self, backend: &dyn Backend, file: &Path, include_root: &Path) -> Result<Outcome> {
         match self {
-            Dispatch::Local => backend.check_file(file, include_root),
+            Dispatch::Local => {
+                // A file the backend does not read is never judged by it:
+                // say so, instead of letting the tool fail on it and
+                // reporting that as a proof failure (audit 2026-11-30).
+                if !backend_reads(backend, file) {
+                    return Ok(Outcome::environment(
+                        backend.kind(),
+                        format!(
+                            "backend `{}` does not read `{}` (it reads: {}); choose the \
+                             backend with --backend",
+                            backend.name(),
+                            file.display(),
+                            backend.extensions().join(", ")
+                        ),
+                    ));
+                }
+                backend.check_file(file, include_root)
+            }
             Dispatch::Echidna { base_url } => Ok(echidna_stub(backend.kind(), base_url)),
         }
     }
@@ -73,6 +90,15 @@ impl Dispatch {
 /// The honest Echidna stub: the seam is wired and returns the standard
 /// `Outcome` shape, but reports `Unavailable` with a reason instead of
 /// fabricating a verdict.
+/// Whether `file`'s extension is one the backend reads. Fails closed: a file
+/// with no extension, or a literate variant the backend does not declare
+/// (`.lagda.md`), is not read.
+fn backend_reads(backend: &dyn Backend, file: &Path) -> bool {
+    file.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| backend.extensions().contains(&e))
+}
+
 fn echidna_stub(kind: BackendKind, base_url: &str) -> Outcome {
     Outcome {
         available: false,
@@ -91,6 +117,20 @@ fn echidna_stub(kind: BackendKind, base_url: &str) -> Outcome {
 mod tests {
     use super::*;
     use crate::prover::{Agda, Smt};
+
+    #[test]
+    fn a_file_the_backend_does_not_read_is_never_run() {
+        // Runs nothing: the guard answers before the tool is invoked, so this
+        // holds with or without agda installed.
+        let out = Dispatch::Local
+            .run(&Agda, Path::new("goal.smt2"), Path::new("."))
+            .unwrap();
+        assert_eq!(out.verdict, Verdict::Environment);
+        assert!(out.output_tail.contains("--backend"), "{}", out.output_tail);
+        assert!(backend_reads(&Agda, Path::new("M.agda")));
+        assert!(!backend_reads(&Agda, Path::new("M")));
+        assert!(!backend_reads(&Agda, Path::new("M.lagda.md")));
+    }
 
     #[test]
     fn parse_dispatch_values() {

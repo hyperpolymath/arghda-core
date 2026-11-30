@@ -104,7 +104,7 @@ fn rank(v: Verdict) -> u8 {
         Verdict::Admitted => 5,
         Verdict::Postulated => 4,
         Verdict::Unknown => 3,
-        Verdict::Unavailable => 2,
+        Verdict::Unavailable | Verdict::Environment => 2,
         Verdict::Refuted => 1,
         Verdict::Error => 0,
     }
@@ -133,7 +133,7 @@ fn soundness_of(v: Verdict) -> &'static str {
     match v {
         Verdict::Proven => "sound",
         Verdict::Admitted | Verdict::Postulated => "amber",
-        Verdict::Unknown | Verdict::Unavailable => "unproven",
+        Verdict::Unknown | Verdict::Unavailable | Verdict::Environment => "unproven",
         Verdict::Refuted | Verdict::Error => "unsound",
     }
 }
@@ -168,18 +168,23 @@ pub fn cap_by_lints<'a>(verdict: Verdict, rules: impl IntoIterator<Item = &'a st
 /// every lint cap this node's own diagnostics impose.
 fn self_verdict_of(
     id: &str,
+    prover: &str,
     hard_block: &[String],
     warn: &[String],
     verdicts: &BTreeMap<String, Verdict>,
 ) -> (Verdict, String) {
     let mut evidence = Vec::new();
+    // `verdicts` holds only results a prover produced in this run (`--check`
+    // or a caller that ran one). Name the prover, so the evidence says
+    // which run it came from; never write `prover` for anything else
+    // (audit 2026-11-30 §1.3).
     let mut v = match verdicts.get(id) {
         Some(&supplied) => {
-            evidence.push(format!("prover: {}", verdict_word(supplied)));
+            evidence.push(format!("prover {prover} ran: {}", verdict_word(supplied)));
             supplied
         }
         None => {
-            evidence.push("no typecheck run".to_string());
+            evidence.push("no prover ran (no typecheck run)".to_string());
             Verdict::Unknown
         }
     };
@@ -204,6 +209,7 @@ fn verdict_word(v: Verdict) -> &'static str {
         Verdict::Postulated => "postulated",
         Verdict::Error => "error",
         Verdict::Unavailable => "unavailable",
+        Verdict::Environment => "environment",
     }
 }
 
@@ -272,7 +278,13 @@ pub fn build(
     let mut self_verdict: BTreeMap<String, Verdict> = BTreeMap::new();
     let mut evidence: BTreeMap<String, String> = BTreeMap::new();
     for n in &dag.nodes {
-        let (mut v, mut ev) = self_verdict_of(&n.id, &n.lint.hard_block, &n.lint.warn, verdicts);
+        let (mut v, mut ev) = self_verdict_of(
+            &n.id,
+            backend.name(),
+            &n.lint.hard_block,
+            &n.lint.warn,
+            verdicts,
+        );
         if stale.contains(&n.id) && v == Verdict::Proven {
             v = Verdict::Unknown;
             ev.push_str("; stale: closure hash changed");
@@ -326,21 +338,25 @@ pub fn build(
     }
 }
 
-/// Derive reasoning inputs from a workspace's `proven/` state, WITHOUT
-/// re-checking: a node whose file basename is in `proven_basenames` gets a
-/// `Proven` self-verdict; if that basename is also in `stale_basenames`
-/// (content/closure hash changed since promotion) the node id is added to the
-/// returned stale set, so [`build`]'s fold demotes it to `Unknown` and
-/// propagates. Returns `(verdicts, stale)` for [`build`]. Matched by basename
-/// — the workspace stores files flat by basename, so distinct modules that
-/// share a basename would collide (a documented limitation).
-pub fn workspace_verdicts(
+/// What a workspace's `proven/` directory says about each node: a note per
+/// node, never a verdict.
+///
+/// Location is not evidence (owner ruling 2026-11-24): a file can reach
+/// `proven/` by a hand move, or by an arghda older than the promote gate,
+/// and nothing re-checks it there. So a node in `proven/` keeps whatever the
+/// run itself established (`unknown` when no prover ran) and gains only this
+/// note. Proven-ness derived from receipts replaces this once the receipt
+/// writer lands (`docs/design/derived-proven.adoc`).
+///
+/// `stale_basenames` are files whose content or closure hash changed since
+/// promotion; their note says so. Matched by basename, as the workspace
+/// stores files flat (distinct modules sharing a basename would collide).
+pub fn workspace_notes(
     dag: &DagDocument,
     proven_basenames: &BTreeSet<String>,
     stale_basenames: &BTreeSet<String>,
-) -> (BTreeMap<String, Verdict>, BTreeSet<String>) {
-    let mut verdicts = BTreeMap::new();
-    let mut stale = BTreeSet::new();
+) -> BTreeMap<String, String> {
+    let mut notes = BTreeMap::new();
     for node in &dag.nodes {
         let base = node
             .file
@@ -348,13 +364,25 @@ pub fn workspace_verdicts(
             .and_then(|s| s.to_str())
             .unwrap_or_default();
         if proven_basenames.contains(base) {
-            verdicts.insert(node.id.clone(), Verdict::Proven);
+            let mut note =
+                "workspace: in proven/ (location is not evidence; no receipt read)".to_string();
             if stale_basenames.contains(base) {
-                stale.insert(node.id.clone());
+                note.push_str("; changed since promotion");
             }
+            notes.insert(node.id.clone(), note);
         }
     }
-    (verdicts, stale)
+    notes
+}
+
+/// Append each node's note to its `verdict_evidence`. Changes no verdict.
+pub fn annotate(doc: &mut ReasonDocument, notes: &BTreeMap<String, String>) {
+    for n in &mut doc.nodes {
+        if let Some(note) = notes.get(&n.id) {
+            n.verdict_evidence.push_str("; ");
+            n.verdict_evidence.push_str(note);
+        }
+    }
 }
 
 /// The set of ids reachable from any root by following adjacency edges.
@@ -503,7 +531,7 @@ mod tests {
                     .collect();
                 let mut verdicts = BTreeMap::new();
                 verdicts.insert("M".to_string(), v);
-                let (graph, _) = self_verdict_of("M", &[], &fired, &verdicts);
+                let (graph, _) = self_verdict_of("M", "agda", &[], &fired, &verdicts);
                 let check = cap_by_lints(v, fired.iter().map(String::as_str));
                 assert_eq!(check, graph, "verdict {v:?}, rules {fired:?}");
             }
@@ -523,7 +551,7 @@ mod tests {
     fn clean_but_unchecked_is_unknown_not_proven() {
         // The core honesty rule: lint-clean + no prover run ⇒ Unknown.
         let verdicts = BTreeMap::new();
-        let (v, ev) = self_verdict_of("M", &[], &[], &verdicts);
+        let (v, ev) = self_verdict_of("M", "agda", &[], &[], &verdicts);
         assert_eq!(v, Verdict::Unknown);
         assert!(ev.contains("no typecheck run"));
     }
@@ -532,7 +560,13 @@ mod tests {
     fn supplied_proven_is_capped_by_postulate_lint() {
         let mut verdicts = BTreeMap::new();
         verdicts.insert("M".to_string(), Verdict::Proven);
-        let (v, ev) = self_verdict_of("M", &["unjustified-postulate".to_string()], &[], &verdicts);
+        let (v, ev) = self_verdict_of(
+            "M",
+            "agda",
+            &["unjustified-postulate".to_string()],
+            &[],
+            &verdicts,
+        );
         assert_eq!(v, Verdict::Postulated);
         assert!(ev.contains("postulated"));
     }
@@ -542,7 +576,7 @@ mod tests {
         // orphan-module is a wiring fact, not a soundness one.
         let mut verdicts = BTreeMap::new();
         verdicts.insert("M".to_string(), Verdict::Proven);
-        let (v, _) = self_verdict_of("M", &["orphan-module".to_string()], &[], &verdicts);
+        let (v, _) = self_verdict_of("M", "agda", &["orphan-module".to_string()], &[], &verdicts);
         assert_eq!(v, Verdict::Proven);
     }
 
@@ -709,33 +743,30 @@ mod tests {
     }
 
     #[test]
-    fn workspace_proven_lights_the_cone_and_stale_demotes() {
+    fn the_proven_directory_is_never_a_verdict() {
+        // Audit 2026-11-30 §1.3. This test replaces one that asserted the
+        // opposite (a file in proven/ read Proven and lit its importers).
         use crate::prover::Agda;
         let dag = two_node_dag();
         let proven: BTreeSet<String> = ["Good.agda".to_string()].into_iter().collect();
-
-        // Fresh proven: Good → Proven; All (not proven) → not set.
-        let (v, s) = workspace_verdicts(&dag, &proven, &BTreeSet::new());
-        assert_eq!(v.get("Good"), Some(&Verdict::Proven));
-        assert!(!v.contains_key("All"));
-        assert!(s.is_empty());
-        let doc = build(dag.clone(), &Agda, &v, &s);
-        let eff =
-            |d: &ReasonDocument, id: &str| d.nodes.iter().find(|n| n.id == id).unwrap().effective;
-        assert_eq!(eff(&doc, "Good"), Verdict::Proven);
-        assert_eq!(eff(&doc, "All"), Verdict::Unknown); // not proven itself
-
-        // Stale proven: Good is proven-but-stale → demoted to Unknown, and it
-        // drags its importer All down too.
         let stale: BTreeSet<String> = ["Good.agda".to_string()].into_iter().collect();
-        let (v2, s2) = workspace_verdicts(&dag, &proven, &stale);
-        assert!(s2.contains("Good"));
-        let doc2 = build(dag, &Agda, &v2, &s2);
-        assert_eq!(
-            eff(&doc2, "Good"),
-            Verdict::Unknown,
-            "stale proven → unknown"
+
+        let notes = workspace_notes(&dag, &proven, &BTreeSet::new());
+        assert!(notes["Good"].contains("location is not evidence"));
+        assert!(!notes.contains_key("All"));
+        let mut doc = build(dag.clone(), &Agda, &BTreeMap::new(), &BTreeSet::new());
+        annotate(&mut doc, &notes);
+        let good = doc.nodes.iter().find(|n| n.id == "Good").unwrap();
+        assert_eq!(good.self_verdict, Verdict::Unknown);
+        assert_eq!(good.soundness, "unproven");
+        assert!(
+            good.verdict_evidence.starts_with("no prover ran"),
+            "{}",
+            good.verdict_evidence
         );
-        assert_eq!(eff(&doc2, "All"), Verdict::Unknown);
+        assert!(good.verdict_evidence.contains("in proven/"));
+
+        let notes2 = workspace_notes(&dag, &proven, &stale);
+        assert!(notes2["Good"].contains("changed since promotion"));
     }
 }

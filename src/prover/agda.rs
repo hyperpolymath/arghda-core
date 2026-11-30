@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (c) 2026 Jonathan D.A. Jewell (hyperpolymath) <j.d.a.jewell@open.ac.uk>
 
-//! The Agda backend — arghda's first (and v0.1 reference) [`Backend`] — plus
+//! The Agda backend â arghda's first (and v0.1 reference) [`Backend`] â plus
 //! its Cubical-Agda sibling [`AgdaCubical`].
 //!
 //! Owns the `agda` shell-out; delegates import-graph parsing to the
 //! Agda-specific free functions in [`crate::graph`] and the lint pack to
-//! [`crate::lint`]. Assistant model: `agda -i <root> <file>`; exit 0 →
-//! [`Verdict::Proven`], a run that errors → [`Verdict::Error`], an absent
-//! binary → [`Verdict::Unavailable`]. Exit-code only — arghda never claims
+//! [`crate::lint`]. Assistant model: `agda -i <root> <file>`; exit 0 â
+//! [`Verdict::Proven`], a run that errors â [`Verdict::Error`], an absent
+//! binary â [`Verdict::Unavailable`]. Exit-code only â arghda never claims
 //! a result Agda did not return. `Admitted`/`Postulated` are amber overlays
 //! surfaced by the lint pack (they are not process facts), so `check_file`
 //! deliberately does not manufacture them from a green exit.
 //!
 //! [`AgdaCubical`] is the same tool in `--cubical --safe` mode (NOT
-//! `--without-K` — cubical is incompatible with it). It is a separate backend
+//! `--without-K` â cubical is incompatible with it). It is a separate backend
 //! rather than a mode flag on [`Agda`] because Cubical and `--safe --without-K`
 //! Agda form disjoint *islands*: a file in one flag profile cannot import a
 //! file in the other (Agda enforces this at typecheck; arghda surfaces the
@@ -138,7 +138,7 @@ impl Backend for AgdaCubical {
 
 /// Shared `agda` invocation for both flag profiles. `cubical` adds the
 /// `--cubical` command-line flag; otherwise the profile lives in the file's
-/// own OPTIONS pragma. Exit 0 → Proven, ran-nonzero → Error, absent →
+/// own OPTIONS pragma. Exit 0 â Proven, ran-nonzero â Error, absent â
 /// Unavailable.
 fn invoke_agda(file: &Path, include_root: &Path, cubical: bool) -> Result<Outcome> {
     let mut cmd = Command::new("agda");
@@ -152,6 +152,14 @@ fn invoke_agda(file: &Path, include_root: &Path, cubical: bool) -> Result<Outcom
             let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
             combined.push_str(&String::from_utf8_lossy(&out.stderr));
             let ok = out.status.success();
+            if !ok {
+                if let Some(why) = environment_failure(&combined) {
+                    let mut o = Outcome::environment(BackendKind::Assistant, why);
+                    o.exit_code = out.status.code();
+                    o.output_tail = format!("{}\n{}", o.output_tail, tail(&combined, TAIL_LINES));
+                    return Ok(o);
+                }
+            }
             Ok(Outcome {
                 available: true,
                 exit_code: out.status.code(),
@@ -171,6 +179,32 @@ fn invoke_agda(file: &Path, include_root: &Path, cubical: bool) -> Result<Outcom
     }
 }
 
+/// Agda failures that stop the run before any proof is judged. Each message
+/// was observed from Agda 2.6.3 in the 2026-11-30 audit. A failure that does
+/// not match stays `Error`, so an unrecognised message is never softened.
+///
+/// "Failed to find source of module" covers both a missing library and a
+/// mistyped import; either way Agda never checked the proof, so neither is a
+/// refutation of it.
+fn environment_failure(output: &str) -> Option<&'static str> {
+    const PATTERNS: &[(&str, &str)] = &[
+        (
+            "Failed to find source of module",
+            "agda could not resolve an import; the proof was not checked",
+        ),
+        (
+            "Add the path to its .agda-lib file",
+            "agda could not find a library the project depends on",
+        ),
+        ("Unsupported extension", "agda does not read this file type"),
+        ("Cannot read file", "agda could not read the file"),
+    ];
+    PATTERNS
+        .iter()
+        .find(|(needle, _)| output.contains(needle))
+        .map(|(_, why)| *why)
+}
+
 fn tail(s: &str, n: usize) -> String {
     let lines: Vec<&str> = s.lines().collect();
     let start = lines.len().saturating_sub(n);
@@ -180,6 +214,22 @@ fn tail(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn environment_failures_are_told_apart_from_proof_failures() {
+        // Messages as Agda 2.6.3 printed them in the 2026-11-30 audit.
+        let missing_import = "M.agda:2,1-21\nFailed to find source of module Data.Nat in any of the following\nlocations:";
+        let missing_lib = "Library 'no-such-lib' not found.\nAdd the path to its .agda-lib file to\n  '/root/.agda/libraries'";
+        let wrong_ext = "goal.smt2: Unsupported extension.";
+        for o in [missing_import, missing_lib, wrong_ext] {
+            assert!(environment_failure(o).is_some(), "{o}");
+        }
+        // A real type error is a proof failure and must stay one.
+        let type_error =
+            "Bad.agda:6,5-8\nSet₁ !=< N\nwhen checking that the expression Set has type N";
+        assert_eq!(environment_failure(type_error), None);
+        assert_eq!(environment_failure(""), None);
+    }
 
     #[test]
     fn tail_keeps_last_n_lines() {
@@ -222,8 +272,8 @@ mod tests {
     #[test]
     fn check_file_is_honest_about_availability() {
         // We cannot guarantee agda is absent in every environment, so we
-        // assert the honesty invariant either way: absent ⇒ the graceful
-        // `Unavailable` form (never an Err); present ⇒ the verdict is
+        // assert the honesty invariant either way: absent â the graceful
+        // `Unavailable` form (never an Err); present â the verdict is
         // strictly exit-code-derived, never fabricated.
         let tmp = tempfile::tempdir().unwrap();
         let f = tmp.path().join("X.agda");
