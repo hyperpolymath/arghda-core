@@ -55,6 +55,10 @@ const TAIL_LINES: usize = 40;
 pub struct Lean;
 
 impl Backend for Lean {
+    fn canary(&self) -> Option<super::Canary> {
+        Some(super::Canary::LEAN)
+    }
+
     fn name(&self) -> &'static str {
         "lean4"
     }

@@ -33,6 +33,10 @@ const TAIL_LINES: usize = 40;
 pub struct Idris2;
 
 impl Backend for Idris2 {
+    fn canary(&self) -> Option<super::Canary> {
+        Some(super::Canary::IDRIS2)
+    }
+
     fn name(&self) -> &'static str {
         "idris2"
     }

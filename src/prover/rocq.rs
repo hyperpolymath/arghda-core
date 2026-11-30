@@ -61,6 +61,10 @@ const TAIL_LINES: usize = 40;
 pub struct Coq;
 
 impl Backend for Coq {
+    fn canary(&self) -> Option<super::Canary> {
+        Some(super::Canary::ROCQ)
+    }
+
     fn name(&self) -> &'static str {
         "coq"
     }
