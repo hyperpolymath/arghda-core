@@ -81,47 +81,54 @@ pub struct LintEvidence {
 /// One `(receipt …)` record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Receipt {
-    pub run: Option<String>,
-    pub commit: Option<String>,
-    pub checker: String,
-    pub invocation: String,
-    pub inputs_sha256: Option<String>,
-    pub state: ReceiptState,
-    pub reason: Option<String>,
+    run: Option<String>,
+    commit: Option<String>,
+    checker: String,
+    invocation: String,
+    inputs_sha256: Option<String>,
+    state: ReceiptState,
+    reason: Option<String>,
     /// `(path, sha256)` in manifest order.
-    pub manifest: Vec<(String, String)>,
-    pub verdict: Option<Verdict>,
-    pub lint: Option<LintEvidence>,
+    manifest: Vec<(String, String)>,
+    verdict: Option<Verdict>,
+    lint: Option<LintEvidence>,
     /// `(axioms …)`: each reported axiom as `(name, disposition)`, where the
     /// disposition is `c`, `b` or `debt` (PROOF-POLICY §8.5.1). `None` when
     /// the receipt has no `(axioms …)` clause.
-    pub axioms: Option<Vec<(String, String)>>,
+    axioms: Option<Vec<(String, String)>>,
 }
 
 /// One `(leg …)`: a prover's receipts for a claim.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Leg {
-    pub prover: String,
+    prover: String,
     /// `:route`: `source`, `transported`, `re-proved`, `waived` or `unavailable`.
-    pub route: String,
-    pub receipts: Vec<Receipt>,
+    route: String,
+    receipts: Vec<Receipt>,
 }
 
 /// One `(claim …)`: in arghda, one module.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Claim {
-    pub id: String,
-    pub theorems: Vec<String>,
-    pub legs: Vec<Leg>,
+    id: String,
+    theorems: Vec<String>,
+    legs: Vec<Leg>,
 }
 
-/// A parsed receipt deed.
+/// A parsed receipt deed. Its fields are private, so every value comes from
+/// [`ReceiptDeed::parse`] and is validated; it cannot be edited afterwards:
+///
+/// ```compile_fail
+/// # let src = include_str!("../../tests/fixtures/receipts/standards-example_praxis.deed");
+/// let mut d = arghda_core::receipt::ReceiptDeed::parse(src).unwrap();
+/// d.claims.clear(); // error: field `claims` is private
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReceiptDeed {
-    pub profile: Profile,
-    pub repository: Option<String>,
-    pub source_commit: Option<String>,
-    pub claims: Vec<Claim>,
+    profile: Profile,
+    repository: Option<String>,
+    source_commit: Option<String>,
+    claims: Vec<Claim>,
 }
 
 /// Why a derivation came out as it did.
@@ -610,6 +617,88 @@ const LEG_STATES: &[&str] = &[
     "COUNTEREXAMPLE",
     "QUARANTINED",
 ];
+
+// Read-only views. The deed types have private fields, so a value of them can
+// only come from `ReceiptDeed::parse`, already validated: no caller can swap
+// an `:inputs-sha256` or a verdict and still have `derive` trust it (review on
+// #67, 2026-11-30).
+
+impl Receipt {
+    pub fn run(&self) -> Option<&str> {
+        self.run.as_deref()
+    }
+    pub fn commit(&self) -> Option<&str> {
+        self.commit.as_deref()
+    }
+    pub fn checker(&self) -> &str {
+        &self.checker
+    }
+    pub fn invocation(&self) -> &str {
+        &self.invocation
+    }
+    pub fn inputs_sha256(&self) -> Option<&str> {
+        self.inputs_sha256.as_deref()
+    }
+    pub fn state(&self) -> ReceiptState {
+        self.state
+    }
+    pub fn reason(&self) -> Option<&str> {
+        self.reason.as_deref()
+    }
+    /// `(path, sha256)` in manifest order.
+    pub fn manifest(&self) -> &[(String, String)] {
+        &self.manifest
+    }
+    pub fn verdict(&self) -> Option<Verdict> {
+        self.verdict
+    }
+    pub fn lint(&self) -> Option<&LintEvidence> {
+        self.lint.as_ref()
+    }
+    /// `(name, disposition)` per reported axiom; `None` without `(axioms …)`.
+    pub fn axioms(&self) -> Option<&[(String, String)]> {
+        self.axioms.as_deref()
+    }
+}
+
+impl Leg {
+    pub fn prover(&self) -> &str {
+        &self.prover
+    }
+    pub fn route(&self) -> &str {
+        &self.route
+    }
+    pub fn receipts(&self) -> &[Receipt] {
+        &self.receipts
+    }
+}
+
+impl Claim {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+    pub fn theorems(&self) -> &[String] {
+        &self.theorems
+    }
+    pub fn legs(&self) -> &[Leg] {
+        &self.legs
+    }
+}
+
+impl ReceiptDeed {
+    pub fn profile(&self) -> Profile {
+        self.profile
+    }
+    pub fn repository(&self) -> Option<&str> {
+        self.repository.as_deref()
+    }
+    pub fn source_commit(&self) -> Option<&str> {
+        self.source_commit.as_deref()
+    }
+    pub fn claims(&self) -> &[Claim] {
+        &self.claims
+    }
+}
 
 impl ReceiptDeed {
     /// Parse and check a receipt deed. Fails closed on anything outside the
