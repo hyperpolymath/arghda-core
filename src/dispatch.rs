@@ -95,7 +95,7 @@ impl Dispatch {
 /// (`.lagda.md`), is not read.
 fn backend_reads(backend: &dyn Backend, file: &Path) -> bool {
     file.extension()
-        .and_then(|e| e.to_str())
+        .and_then(std::ffi::OsStr::to_str)
         .is_some_and(|e| backend.extensions().contains(&e))
 }
 
