@@ -208,6 +208,10 @@ fn lean4_verdicts() {
             ("admitted-sorry", Verdict::Admitted),
             ("postulated-axiom", Verdict::Postulated),
             ("error-broken", Verdict::Error),
+            // The Lean oracle (owner ruling 2026-11-25): declarations inside a
+            // namespace, private ones and generated ones are audited.
+            ("proven-namespaced", Verdict::Proven),
+            ("postulated-namespaced", Verdict::Postulated),
         ],
     );
 }
