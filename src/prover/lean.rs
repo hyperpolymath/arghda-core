@@ -17,6 +17,12 @@
 //!   which a bare elaboration would NOT reveal); `Admitted` on `sorryAx`. If
 //!   the audit can't run (no declarations, `lean` absent, or the file imports
 //!   modules the bare temp-dir copy can't resolve), it stays `Verdict::Unknown`.
+//!
+//!   The audit asks Lean itself which constants the file defines (the
+//!   oracle, `oracle_audit`), so declarations inside `namespace`,
+//!   `section`, `private` and generated ones are covered. Only when the
+//!   oracle cannot run does the old text scanner try, and the output then
+//!   says `axiom audit: degraded`.
 //! * binary absent → [`Verdict::Unavailable`].
 //!
 //! Import resolution: when a `lakefile.lean`/`lakefile.toml` is found at or
@@ -93,16 +99,30 @@ impl Backend for Lean {
                 // if a non-standard axiom (e.g. `native_decide`'s) sneaks in,
                 // Admitted on sorryAx. If the audit can't run (unbuilt imports,
                 // no declarations, tool absent) it stays `Unknown`.
+                //
+                // The oracle asks Lean itself for every constant the file
+                // defines (owner ruling 2026-11-25). Only if it cannot run
+                // does the text scanner try, and the output says so.
+                let mut note = String::new();
                 if verdict == Verdict::Unknown {
-                    if let Some(audited) = axiom_audit(file, lake.as_deref()) {
-                        verdict = audited;
+                    match oracle_audit(file, lake.as_deref()) {
+                        Ok(audited) => verdict = audited,
+                        Err(why) => {
+                            if let Some(audited) = axiom_audit(file, lake.as_deref()) {
+                                verdict = audited;
+                            }
+                            note = format!(
+                                "\naxiom audit: degraded (text-scanner fallback, verdict \
+                                 {verdict:?}); the Lean oracle could not run: {why}"
+                            );
+                        }
                     }
                 }
                 Ok(Outcome {
                     available: true,
                     exit_code: out.status.code(),
                     ok: verdict == Verdict::Proven,
-                    output_tail: tail(&combined, TAIL_LINES),
+                    output_tail: tail(&combined, TAIL_LINES) + &note,
                     kind: BackendKind::Assistant,
                     verdict,
                 })
@@ -325,6 +345,181 @@ fn axiom_audit(file: &Path, lake_root: Option<&Path>) -> Option<Verdict> {
     verdict
 }
 
+/// The module name the oracle compiles the file under. Distinct enough that
+/// a project module is unlikely to share it.
+const ORACLE_TARGET: &str = "ArghdaAuditTarget";
+
+/// The oracle program. `@NONCE@` marks every line it prints, so output the
+/// audited file prints itself cannot pass for an audit line.
+///
+/// It lists every constant whose home module is the audited file and runs
+/// `collectAxioms` on each, so it finds declarations inside `namespace`,
+/// `section`, `private` and generated ones, which the text scanner misses.
+/// It skips the compiler's own stage constants (`_cstage1`, `_cstage2`, the
+/// `_at`/`_spec_` specialisations and their closures): those are compiler
+/// IR, not kernel declarations, and Lean 4.13.0 reports `lcProof`,
+/// `lcUnreachable` and the specialisations themselves as their "axioms".
+/// A declaration that uses one still shows its axioms through
+/// `collectAxioms`, so nothing a theorem depends on is skipped.
+const ORACLE_SOURCE: &str = r#"import Lean
+import @TARGET@
+
+namespace ArghdaOracle
+open Lean
+
+def compilerStage (n : Name) : Bool :=
+  n.components.any fun c => match c with
+    | .str _ s =>
+      s == "_cstage1" || s == "_cstage2" || s == "_at" || s == "_rarg" ||
+      s == "_boxed" || s == "_redArg" || s.startsWith "_spec_" ||
+      s.startsWith "_closed_" || s.startsWith "_lambda_" ||
+      s.startsWith "_elambda_"
+    | _ => false
+
+#eval show Elab.Command.CommandElabM Unit from do
+  let env ← getEnv
+  let some idx := env.getModuleIdx? `@TARGET@
+    | throwError "@NONCE@ no module"
+  let mut n := 0
+  for (c, _) in env.constants.map₁.toList do
+    if env.getModuleIdxFor? c == some idx && !compilerStage c then
+      let axs ← collectAxioms c
+      logInfo m!"@NONCE@ '{c}' depends on axioms: {axs.toList}"
+      n := n + 1
+  logInfo m!"@NONCE@ count {n}"
+
+end ArghdaOracle
+"#;
+
+/// Audit `file` by asking Lean for its constants and their axioms.
+///
+/// The file is copied to a fresh directory, compiled to an `.olean` under
+/// [`ORACLE_TARGET`], and imported by [`ORACLE_SOURCE`]; the file itself is
+/// never edited. Returns the classified verdict, or why the oracle could not
+/// give one (the caller then falls back to the text scanner, marked
+/// degraded). A file with no constants of its own is never `Proven` here.
+fn oracle_audit(file: &Path, lake_root: Option<&Path>) -> std::result::Result<Verdict, String> {
+    let src = fs::read_to_string(file).map_err(|e| format!("cannot read the file: {e}"))?;
+    let nonce = format!(
+        "ARGHDA-ORACLE-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let dir = std::env::temp_dir().join(nonce.to_lowercase());
+    fs::create_dir(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let result = run_oracle(&src, &dir, &nonce, lake_root);
+    // Only the directory created above is removed.
+    let _ = fs::remove_dir_all(&dir);
+    result
+}
+
+fn run_oracle(
+    src: &str,
+    dir: &Path,
+    nonce: &str,
+    lake_root: Option<&Path>,
+) -> std::result::Result<Verdict, String> {
+    let out_dir = dir.join("out");
+    fs::create_dir(&out_dir).map_err(|e| e.to_string())?;
+    let target = dir.join(format!("{ORACLE_TARGET}.lean"));
+    fs::write(&target, src).map_err(|e| e.to_string())?;
+
+    // 1. Compile the copy, in the file's own environment.
+    let olean = out_dir.join(format!("{ORACLE_TARGET}.olean"));
+    let compiled = lean_command(lake_root)
+        .arg(format!("--root={}", dir.display()))
+        .arg("-o")
+        .arg(&olean)
+        .arg(&target)
+        .output()
+        .map_err(|e| format!("lean could not run: {e}"))?;
+    if !compiled.status.success() {
+        return Err(format!(
+            "the copy did not compile: {}",
+            tail(&String::from_utf8_lossy(&compiled.stderr), 3)
+        ));
+    }
+
+    // 2. Run the oracle with the compiled copy on LEAN_PATH, ahead of the
+    //    project's own path when there is one.
+    let mut lean_path = out_dir.as_os_str().to_owned();
+    if let Some(root) = lake_root {
+        if let Ok(o) = Command::new("lake")
+            .args(["env", "printenv", "LEAN_PATH"])
+            .current_dir(root)
+            .output()
+        {
+            let p = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if o.status.success() && !p.is_empty() {
+                lean_path.push(":");
+                lean_path.push(p);
+            }
+        }
+    }
+    let oracle = dir.join("ArghdaOracle.lean");
+    let program = ORACLE_SOURCE
+        .replace("@TARGET@", ORACLE_TARGET)
+        .replace("@NONCE@", nonce);
+    fs::write(&oracle, program).map_err(|e| e.to_string())?;
+    let ran = Command::new("lean")
+        .arg(&oracle)
+        .current_dir(dir)
+        .env("LEAN_PATH", &lean_path)
+        .output()
+        .map_err(|e| format!("lean could not run the oracle: {e}"))?;
+    let mut output = String::from_utf8_lossy(&ran.stdout).into_owned();
+    output.push_str(&String::from_utf8_lossy(&ran.stderr));
+    if !ran.status.success() {
+        return Err(format!("the oracle failed: {}", tail(&output, 3)));
+    }
+    classify_oracle(&output, nonce)
+}
+
+/// Read the oracle's output: only lines carrying `nonce` count. Fails when
+/// the count line is missing or zero, so silence is never read as clean.
+fn classify_oracle(output: &str, nonce: &str) -> std::result::Result<Verdict, String> {
+    let ours: Vec<&str> = output.lines().filter(|l| l.contains(nonce)).collect();
+    let count_tag = format!("{nonce} count ");
+    let count = ours
+        .iter()
+        .find_map(|l| {
+            l.split_once(&count_tag)
+                .map(|(_, n)| n.trim().parse::<usize>())
+        })
+        .ok_or("the oracle printed no count")?
+        .map_err(|e| format!("unreadable count: {e}"))?;
+    if count == 0 {
+        return Err("the file defines no constants of its own".into());
+    }
+    let audited = ours
+        .iter()
+        .filter(|l| l.contains("depends on axioms: ["))
+        .count();
+    if audited != count {
+        return Err(format!(
+            "the oracle reported {audited} of {count} constants"
+        ));
+    }
+    Ok(classify_axioms(&ours.join("\n")))
+}
+
+/// `lean`, or `lake env lean` under a lake project (cwd = its root); bare
+/// `lean` when `lake` is absent.
+fn lean_command(lake_root: Option<&Path>) -> Command {
+    if let Some(root) = lake_root {
+        let lake_present = Command::new("lake").arg("--version").output().is_ok();
+        if lake_present {
+            let mut c = Command::new("lake");
+            c.args(["env", "lean"]).current_dir(root);
+            return c;
+        }
+    }
+    Command::new("lean")
+}
+
 /// Find the lake project root at or above `file` (or `include_root`): the
 /// nearest ancestor directory containing a `lakefile.lean` or `lakefile.toml`.
 /// `None` ⇒ not a lake project (bare-`lean` fallback).
@@ -394,6 +589,38 @@ mod tests {
         assert!(imports.contains(&"Std.Data.List".to_string()));
         assert!(!imports.iter().any(|i| i == "Nat"), "`open` is not an edge");
         assert!(!imports.iter().any(|i| i.contains("Ignored")));
+    }
+
+    #[test]
+    fn oracle_output_counts_only_nonce_lines_and_never_reads_silence_as_clean() {
+        let n = "ARGHDA-ORACLE-1-2";
+        let line = |c: &str, axs: &str| format!("info: {n} '{c}' depends on axioms: [{axs}]");
+        let ok = [
+            line("A.t", "propext"),
+            line("A.u", "propext, Quot.sound"),
+            format!("info: {n} count 2"),
+        ]
+        .join("\n");
+        assert_eq!(classify_oracle(&ok, n), Ok(Verdict::Proven));
+
+        // The file's own output cannot pass for an audit line: without the
+        // nonce, a spoofed "clean" line is ignored and the real one stands.
+        let spoof = format!(
+            "'A.t' depends on axioms: []\n{}\n{n} count 1",
+            line("A.t", "sorryAx")
+        );
+        assert_eq!(classify_oracle(&spoof, n), Ok(Verdict::Admitted));
+
+        let axiom = format!("{}\n{n} count 1", line("A.t", "A.myAxiom"));
+        assert_eq!(classify_oracle(&axiom, n), Ok(Verdict::Postulated));
+
+        // No count, a zero count, or fewer audit lines than the count: never
+        // a verdict.
+        assert!(classify_oracle(&line("A.t", ""), n).is_err());
+        assert!(classify_oracle(&format!("{n} count 0"), n).is_err());
+        let short = format!("{}\n{n} count 2", line("A.t", ""));
+        assert!(classify_oracle(&short, n).is_err());
+        assert!(classify_oracle("", n).is_err());
     }
 
     #[test]
