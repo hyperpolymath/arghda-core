@@ -64,6 +64,10 @@ const ENVIRON_DIRECTIVES: &[&str] = &[
 pub struct Mizar;
 
 impl Backend for Mizar {
+    fn canary(&self) -> Option<super::Canary> {
+        Some(super::Canary::MIZAR)
+    }
+
     fn name(&self) -> &'static str {
         "mizar"
     }

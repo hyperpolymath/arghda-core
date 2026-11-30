@@ -532,10 +532,18 @@ fn check(
                     .unwrap_or_else(|| "?".into()),
             );
         } else {
-            println!(
-                "  {}: not found on PATH (typecheck skipped)",
-                backend.name()
-            );
+            // An empty tail means the binary was not found; otherwise the
+            // tail says why the tool could not be used here (for example a
+            // failed canary: a broken environment, not a missing binary).
+            match outcome.output_tail.lines().next() {
+                Some(why) if !why.trim().is_empty() => {
+                    println!("  {}: {} (typecheck skipped)", backend.name(), why.trim())
+                }
+                _ => println!(
+                    "  {}: not found on PATH (typecheck skipped)",
+                    backend.name()
+                ),
+            }
         }
         for d in &report.diagnostics {
             println!("  [{}] {}: {}", sev_tag(d.severity), d.rule, d.message);
