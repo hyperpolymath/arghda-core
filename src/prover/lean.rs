@@ -19,7 +19,7 @@
 //!   modules the bare temp-dir copy can't resolve), it stays `Verdict::Unknown`.
 //!
 //!   The audit asks Lean itself which constants the file defines (the
-//!   oracle, [`oracle_audit`]), so declarations inside `namespace`,
+//!   oracle, `oracle_audit`), so declarations inside `namespace`,
 //!   `section`, `private` and generated ones are covered. Only when the
 //!   oracle cannot run does the old text scanner try, and the output then
 //!   says `axiom audit: degraded`.
