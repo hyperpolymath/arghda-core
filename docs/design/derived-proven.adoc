@@ -291,10 +291,17 @@ it: 7 refuted files exit 0.
 
 Defects found, to fix in arghda:
 
-* Lean axiom audit: track the `namespace` / `end` stack in `decl_names`.
-* An environment failure, such as a locale error or a missing library, is
-  classed as rejected. It should be its own verdict, as `unavailable` already
-  is.
+* Lean axiom audit: it misses declarations inside a `namespace`. Owner
+  ruling 2026-11-25: ask Lean for the module's constants (the oracle), and
+  fall back to the text scanner, marked degraded, only when that fails.
+* An environment failure, such as a locale error, was classed as rejected.
+  *Fixed* on #66 (owner ruling 2026-11-25: a canary, lazy on failure). When a
+  file errors, the backend's known-good canary runs in a directory named
+  `canary-⊤`. If the canary fails too, the file reads `backend-unavailable`,
+  with "environment failure" in its output. The fix was checked on two real
+  cases: Agda under `LC_ALL=C`, and Agda 2.6.3 reading 2.7.0.1's data
+  directory. The canary imports nothing, so a missing library still reads
+  `rejected`.
 * The lint takes no account of the CI's invocation (command-line `--safe`,
   entry points). A receipt writer must record that invocation anyway
   (`:invocation`), so the lint should read it from there.
