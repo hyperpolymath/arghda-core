@@ -96,13 +96,21 @@ impl Parser<'_> {
                 self.i += 1;
                 let mut items = Vec::new();
                 loop {
+                    let before = self.i;
                     self.skip_ws();
+                    let separated = self.i > before;
                     match self.b.get(self.i) {
                         None => bail!("line {}: unclosed `(`", self.line),
                         Some(b')') => {
                             self.i += 1;
                             self.depth -= 1;
                             return Ok(Sx::List(items));
+                        }
+                        // deed.abnf: members of a list are separated by
+                        // `token-sep` (whitespace or a comment), so `:id"M"`
+                        // or `"a""b"` is malformed, not two tokens.
+                        Some(_) if !items.is_empty() && !separated => {
+                            bail!("line {}: two tokens with no space between them", self.line)
                         }
                         Some(_) => items.push(self.expr()?),
                     }
@@ -312,6 +320,18 @@ mod tests {
     }
 
     #[test]
+    fn separators_may_be_spaces_newlines_or_comments() {
+        for ok in [
+            "(a :b \"x\")",
+            "(a\n:b\t\"x\")",
+            "(a ; c\n:b #u8\"chora:o\")",
+            "( a :b (c) )",
+        ] {
+            assert!(parse(ok).is_ok(), "{ok:?}");
+        }
+    }
+
+    #[test]
     fn nesting_is_bounded() {
         let ok = format!("{}{}", "(".repeat(MAX_DEPTH), ")".repeat(MAX_DEPTH));
         assert!(parse(&ok).is_ok());
@@ -337,6 +357,11 @@ mod tests {
             "(a :b \"\\r\")",
             "(a :b \"raw\nnewline\")",
             "(a) (b)",
+            // No separator between members (deed.abnf `token-sep`).
+            "(a :id\"M\")",
+            "(a :b \"x\"\"y\")",
+            "(a :b 1(c))",
+            "(a(b))",
         ] {
             let r = parse(bad).and_then(|sx| Form::of(&sx).map(|_| ()));
             assert!(r.is_err(), "accepted {bad:?}");
