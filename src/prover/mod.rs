@@ -80,8 +80,9 @@ pub enum Verdict {
     /// The tool ran (or was asked to run) but could not judge the proof: the
     /// file is not one the backend reads, or the run stopped on its
     /// environment (an import or library it cannot find) before checking
-    /// anything. Not a proof failure, and never evidence for one. Provisional
-    /// name, pending an owner decision (audit 2026-11-30, decision 4).
+    /// anything. Not a proof failure, and never evidence for one: it fails
+    /// closed and never yields a receipt. Name ruled by the owner on
+    /// 2026-11-30 (audit decision 4).
     Environment,
 }
 

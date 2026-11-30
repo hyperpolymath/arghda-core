@@ -340,7 +340,7 @@ queue. These fixes are made on top of PR #67, with tests in
 * The evidence label names the prover that ran, or says none ran (§1.3).
 * `(axioms …)` caps the derived verdict at `postulated`. A `:verdict proven`
   beside a `debt` axiom is refused (§2.2 item 1).
-* The provisional verdict `environment` covers a file the backend does not
+* The verdict `environment` (name ruled 2026-11-30) covers a file the backend does not
   read, and an Agda run that stops on an import or library before judging
   the proof (§2.2 item 4).
 
