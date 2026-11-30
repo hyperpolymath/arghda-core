@@ -81,59 +81,54 @@ pub struct LintEvidence {
 /// One `(receipt …)` record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Receipt {
-    pub run: Option<String>,
-    pub commit: Option<String>,
-    pub checker: String,
-    pub invocation: String,
-    pub inputs_sha256: Option<String>,
-    pub state: ReceiptState,
-    pub reason: Option<String>,
+    run: Option<String>,
+    commit: Option<String>,
+    checker: String,
+    invocation: String,
+    inputs_sha256: Option<String>,
+    state: ReceiptState,
+    reason: Option<String>,
     /// `(path, sha256)` in manifest order.
-    pub manifest: Vec<(String, String)>,
-    pub verdict: Option<Verdict>,
-    pub lint: Option<LintEvidence>,
-    /// The `(axioms …)` entries, in order. Empty when the clause is absent
-    /// or empty: `(axioms)` records that the checker reported none.
-    pub axioms: Vec<Axiom>,
-}
-
-/// Disposition of a reported axiom (TRUSTED-BASE-REDUCTION-POLICY).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AxiomDisposition {
-    C,
-    B,
-    Debt,
-}
-
-/// One `(axiom :name "…" :disposition c|b|debt)` entry.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Axiom {
-    pub name: String,
-    pub disposition: AxiomDisposition,
+    manifest: Vec<(String, String)>,
+    verdict: Option<Verdict>,
+    lint: Option<LintEvidence>,
+    /// `(axioms …)`: each reported axiom as `(name, disposition)`, where the
+    /// disposition is `c`, `b` or `debt` (PROOF-POLICY §8.5.1). `None` when
+    /// the receipt has no `(axioms …)` clause.
+    axioms: Option<Vec<(String, String)>>,
 }
 
 /// One `(leg …)`: a prover's receipts for a claim.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Leg {
-    pub prover: String,
-    pub receipts: Vec<Receipt>,
+    prover: String,
+    /// `:route`: `source`, `transported`, `re-proved`, `waived` or `unavailable`.
+    route: String,
+    receipts: Vec<Receipt>,
 }
 
 /// One `(claim …)`: in arghda, one module.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Claim {
-    pub id: String,
-    pub theorems: Vec<String>,
-    pub legs: Vec<Leg>,
+    id: String,
+    theorems: Vec<String>,
+    legs: Vec<Leg>,
 }
 
-/// A parsed receipt deed.
+/// A parsed receipt deed. Its fields are private, so every value comes from
+/// [`ReceiptDeed::parse`] and is validated; it cannot be edited afterwards:
+///
+/// ```compile_fail
+/// # let src = include_str!("../../tests/fixtures/receipts/standards-example_praxis.deed");
+/// let mut d = arghda_core::receipt::ReceiptDeed::parse(src).unwrap();
+/// d.claims.clear(); // error: field `claims` is private
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReceiptDeed {
-    pub profile: Profile,
-    pub repository: Option<String>,
-    pub source_commit: Option<String>,
-    pub claims: Vec<Claim>,
+    profile: Profile,
+    repository: Option<String>,
+    source_commit: Option<String>,
+    claims: Vec<Claim>,
 }
 
 /// Why a derivation came out as it did.
@@ -154,6 +149,9 @@ pub enum Why {
     NoLintEvidence,
     /// The receipt records these lint hard blocks.
     HardBlock(Vec<String>),
+    /// The receipt reports these axioms with a disposition other than `c`,
+    /// so the leg does not count (PROOF-POLICY §8.4).
+    InadmissibleAxioms(Vec<String>),
     /// The recorded verdict, capped by the recorded lint findings.
     Recorded,
 }
@@ -248,8 +246,15 @@ pub fn manifest_digest(files: &[(String, String)]) -> String {
 /// a link as its target *path*, while reading through it would hash the
 /// target's *contents*, so the two routes could not agree, and a link could
 /// reach outside `root`. A path must also be plain relative components (no
-/// root, no drive prefix). The check runs before the read; a tree that
-/// changes between the two is outside what this function can rule out.
+/// root, no drive prefix), and must name a regular file. The checks run
+/// before the read; a tree that changes between the two is outside what
+/// this function can rule out.
+///
+/// Contract: nothing may change `root` during the call. The manifest records
+/// each file as it was read, so a tree edited mid-call yields a manifest of
+/// no single state. A caller digesting a live worktree must first copy the
+/// inputs to a private directory no other process writes, and pass that
+/// copy as `root`.
 pub fn worktree_manifest(root: &Path, paths: &[String]) -> Result<(Vec<(String, String)>, String)> {
     let mut sorted: Vec<&String> = paths.iter().collect();
     sorted.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
@@ -265,12 +270,19 @@ pub fn worktree_manifest(root: &Path, paths: &[String]) -> Result<(Vec<(String, 
             bail!("manifest path {p:?} is not a plain relative path");
         }
         let mut at = root.to_path_buf();
+        let mut last = None;
         for c in rel.components() {
             at.push(c);
             let meta = std::fs::symlink_metadata(&at).with_context(|| format!("reading {p}"))?;
             if meta.file_type().is_symlink() {
                 bail!("manifest path {p:?} goes through a symbolic link");
             }
+            last = Some(meta.file_type());
+        }
+        // A FIFO, socket or device would block or change under the read;
+        // only a regular file has bytes to digest.
+        if !last.is_some_and(|t| t.is_file()) {
+            bail!("manifest path {p:?} is not a regular file");
         }
         let bytes = std::fs::read(root.join(p)).with_context(|| format!("reading {p}"))?;
         files.push((p.clone(), sha256_hex(&bytes)));
@@ -317,7 +329,7 @@ fn read_files(form: &Form<'_>) -> Result<Vec<(String, String)>> {
 /// Check every `(import :repository … :commit … :inputs-sha256 … (file …) …)`
 /// clause of a receipt (§8.5.1, imported repositories): the files by the
 /// manifest rules, the digest rebuilt from them, and one pin per repository.
-fn check_imports(form: &Form<'_>) -> Result<()> {
+fn check_imports(form: &Form<'_>, home: Option<&str>) -> Result<()> {
     let mut seen: Vec<String> = Vec::new();
     for c in form.clauses_named("import") {
         let f = Form::of(c)?;
@@ -337,6 +349,11 @@ fn check_imports(form: &Form<'_>) -> Result<()> {
             bail!("(import …): :repository must be OWNER/REPO");
         }
         let key = repo.to_ascii_lowercase();
+        // PROOF-POLICY §8.5.1: the home repository's files belong in the home
+        // manifest, never in an import. Names compare without regard to case.
+        if home.is_some_and(|h| h.eq_ignore_ascii_case(repo)) {
+            bail!("(import …): {repo} is the home repository; its files belong in (inputs-manifest …)");
+        }
         if seen.contains(&key) {
             bail!("(import …): {repo} is listed twice (one pin per repository)");
         }
@@ -436,7 +453,7 @@ fn read_lint(sx: &Sx) -> Result<LintEvidence> {
     Ok(LintEvidence { pack, findings })
 }
 
-fn read_receipt(sx: &Sx, profile: Profile, prover: &str) -> Result<Receipt> {
+fn read_receipt(sx: &Sx, profile: Profile, prover: &str, home: Option<&str>) -> Result<Receipt> {
     let form = Form::of(sx)?;
     closed(
         &form,
@@ -471,7 +488,7 @@ fn read_receipt(sx: &Sx, profile: Profile, prover: &str) -> Result<Receipt> {
         .context("(receipt …) needs :checker")?
         .to_string();
     check_checker(prover, &checker)?;
-    check_imports(&form)?;
+    check_imports(&form, home)?;
     let invocation = form
         .str("invocation")?
         .context("(receipt …) needs :invocation")?
@@ -515,16 +532,12 @@ fn read_receipt(sx: &Sx, profile: Profile, prover: &str) -> Result<Receipt> {
     if axiom_clauses.len() > 1 {
         bail!("a receipt has more than one (axioms …)");
     }
-    let axioms = axiom_clauses.len();
-    let axiom_list = match axiom_clauses.first() {
-        Some(a) => read_axioms(a)?,
-        None => Vec::new(),
-    };
+    let axioms = axiom_clauses.first().map(|a| read_axioms(a)).transpose()?;
     if state == ReceiptState::Current {
         if inputs_sha256.is_none() || manifest.is_empty() {
             bail!("a current receipt needs :inputs-sha256 and (inputs-manifest …)");
         }
-        if committed && axioms == 0 {
+        if committed && axioms.is_none() {
             bail!("a current proof-receipt needs (axioms …)");
         }
     }
@@ -534,20 +547,6 @@ fn read_receipt(sx: &Sx, profile: Profile, prover: &str) -> Result<Receipt> {
         bail!("a receipt has more than one (lint …)");
     }
     let lint = lints.first().map(|l| read_lint(l)).transpose()?;
-    // PROOF-POLICY §5 and §8.4: a result that rests on a named axiom is at
-    // best proven-with-postulates, and a `debt` axiom stops the leg counting.
-    // A receipt that records `:verdict proven` beside a debt axiom
-    // contradicts itself; refuse it rather than pick one of the two.
-    if verdict == Some(Verdict::Proven)
-        && axiom_list
-            .iter()
-            .any(|a| a.disposition == AxiomDisposition::Debt)
-    {
-        bail!(
-            "a receipt records :verdict proven but lists a debt axiom; a result \
-             resting on an axiom is never proven (PROOF-POLICY §5)"
-        );
-    }
     Ok(Receipt {
         run,
         commit,
@@ -559,37 +558,146 @@ fn read_receipt(sx: &Sx, profile: Profile, prover: &str) -> Result<Receipt> {
         manifest,
         verdict,
         lint,
-        axioms: axiom_list,
+        axioms,
     })
 }
 
-/// Read `(axioms (axiom :name "…" :disposition c|b|debt) …)`. Fail closed on
-/// any other entry, field or disposition.
-fn read_axioms(sx: &Sx) -> Result<Vec<Axiom>> {
+/// `(axioms (axiom :name "…" :disposition c) …)`, PROOF-POLICY §8.5.1: each
+/// axiom the checker reported, with its disposition (`c`, `b` or `debt`).
+/// An empty `(axioms)` means none were reported. A name listed twice is
+/// refused, as `deed_lint.js` refuses it.
+fn read_axioms(sx: &Sx) -> Result<Vec<(String, String)>> {
     let form = Form::of(sx)?;
     closed(&form, &[], &["axiom"])?;
-    let mut out = Vec::new();
+    let mut out: Vec<(String, String)> = Vec::new();
     for a in form.clauses_named("axiom") {
         let af = Form::of(a)?;
         closed(&af, &["name", "disposition"], &[])?;
         let name = af
             .str("name")?
-            .map(str::trim)
-            .filter(|n| !n.is_empty())
-            .context("(axiom …) needs a non-blank :name")?
-            .to_string();
-        let disposition = match af
+            .filter(|n| !n.trim().is_empty())
+            .context("(axiom …) needs a non-blank :name")?;
+        let disposition = af
             .sym("disposition")?
-            .context("(axiom …) needs :disposition")?
-        {
-            "c" => AxiomDisposition::C,
-            "b" => AxiomDisposition::B,
-            "debt" => AxiomDisposition::Debt,
-            s => bail!("(axiom …): unknown :disposition `{s}`"),
-        };
-        out.push(Axiom { name, disposition });
+            .context("(axiom …) needs :disposition")?;
+        if !matches!(disposition, "c" | "b" | "debt") {
+            bail!("(axiom {name:?}): :disposition must be c, b or debt, not `{disposition}`");
+        }
+        if out.iter().any(|(n, _)| n == name) {
+            bail!("(axioms …): axiom {name:?} is listed twice");
+        }
+        out.push((name.to_string(), disposition.to_string()));
     }
     Ok(out)
+}
+
+/// The §8.5 leg vocabularies, as `deed_lint.js` (PROOF_RECEIPT_VOCABULARY)
+/// fixes them.
+const ROUTES: &[&str] = &[
+    "source",
+    "transported",
+    "re-proved",
+    "waived",
+    "unavailable",
+];
+const TOKENS: &[&str] = &[
+    "proven",
+    "proven-with-postulates",
+    "tested-only",
+    "argued",
+    "open",
+];
+const LEG_STATES: &[&str] = &[
+    "AGDA-PENDING",
+    "AGDA-VERIFIED",
+    "COQ-CHECKED",
+    "LEAN-CHECKED",
+    "BRIDGE-PENDING",
+    "RECONCILED",
+    "COUNTEREXAMPLE",
+    "QUARANTINED",
+];
+
+// Read-only views. The deed types have private fields, so a value of them can
+// only come from `ReceiptDeed::parse`, already validated: no caller can swap
+// an `:inputs-sha256` or a verdict and still have `derive` trust it (review on
+// #67, 2026-11-30).
+
+impl Receipt {
+    pub fn run(&self) -> Option<&str> {
+        self.run.as_deref()
+    }
+    pub fn commit(&self) -> Option<&str> {
+        self.commit.as_deref()
+    }
+    pub fn checker(&self) -> &str {
+        &self.checker
+    }
+    pub fn invocation(&self) -> &str {
+        &self.invocation
+    }
+    pub fn inputs_sha256(&self) -> Option<&str> {
+        self.inputs_sha256.as_deref()
+    }
+    pub fn state(&self) -> ReceiptState {
+        self.state
+    }
+    pub fn reason(&self) -> Option<&str> {
+        self.reason.as_deref()
+    }
+    /// `(path, sha256)` in manifest order.
+    pub fn manifest(&self) -> &[(String, String)] {
+        &self.manifest
+    }
+    pub fn verdict(&self) -> Option<Verdict> {
+        self.verdict
+    }
+    pub fn lint(&self) -> Option<&LintEvidence> {
+        self.lint.as_ref()
+    }
+    /// `(name, disposition)` per reported axiom; `None` without `(axioms …)`.
+    pub fn axioms(&self) -> Option<&[(String, String)]> {
+        self.axioms.as_deref()
+    }
+}
+
+impl Leg {
+    pub fn prover(&self) -> &str {
+        &self.prover
+    }
+    pub fn route(&self) -> &str {
+        &self.route
+    }
+    pub fn receipts(&self) -> &[Receipt] {
+        &self.receipts
+    }
+}
+
+impl Claim {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+    pub fn theorems(&self) -> &[String] {
+        &self.theorems
+    }
+    pub fn legs(&self) -> &[Leg] {
+        &self.legs
+    }
+}
+
+impl ReceiptDeed {
+    pub fn profile(&self) -> Profile {
+        self.profile
+    }
+    pub fn repository(&self) -> Option<&str> {
+        self.repository.as_deref()
+    }
+    pub fn source_commit(&self) -> Option<&str> {
+        self.source_commit.as_deref()
+    }
+    pub fn claims(&self) -> &[Claim] {
+        &self.claims
+    }
 }
 
 impl ReceiptDeed {
@@ -676,10 +784,40 @@ impl ReceiptDeed {
                 if legs.iter().any(|x| x.prover == prover) {
                     bail!("claim {id:?} has two {prover} legs");
                 }
+                // The §8.5 leg rules, as `deed_lint.js` checks them.
+                let route = lf
+                    .sym("route")?
+                    .context("(leg …) needs :route")?
+                    .to_string();
+                if !ROUTES.contains(&route.as_str()) {
+                    bail!("claim {id:?}, {prover} leg: unknown :route `{route}`");
+                }
+                let token = lf.sym("token")?;
+                if let Some(t) = token.filter(|t| !TOKENS.contains(t)) {
+                    bail!("claim {id:?}, {prover} leg: unknown :token `{t}`");
+                }
+                let leg_state = lf.sym("state")?;
+                if let Some(s) = leg_state.filter(|s| !LEG_STATES.contains(s)) {
+                    bail!("claim {id:?}, {prover} leg: unknown :state `{s}`");
+                }
+                let discharged = matches!(route.as_str(), "source" | "transported" | "re-proved");
+                if discharged && (token.is_none() || leg_state.is_none()) {
+                    bail!("claim {id:?}: the {prover} leg ({route}) needs :token and :state");
+                }
+                if !discharged {
+                    // A waived or unavailable leg is not a witness, so it
+                    // carries nothing a reader could derive from.
+                    if token.is_some() || leg_state.is_some() || !lf.clauses.is_empty() {
+                        bail!("claim {id:?}: a {route} {prover} leg carries no :token, :state or receipts");
+                    }
+                    if lf.str("reason")?.is_none() {
+                        bail!("claim {id:?}: a {route} {prover} leg needs :reason");
+                    }
+                }
                 let receipts = lf
                     .clauses_named("receipt")
                     .into_iter()
-                    .map(|r| read_receipt(r, profile, &prover))
+                    .map(|r| read_receipt(r, profile, &prover, repository.as_deref()))
                     .collect::<Result<Vec<_>>>()
                     .with_context(|| format!("claim {id:?}, {prover} leg"))?;
                 if receipts
@@ -690,7 +828,31 @@ impl ReceiptDeed {
                 {
                     bail!("claim {id:?}: the {prover} leg has more than one current receipt");
                 }
-                legs.push(Leg { prover, receipts });
+                legs.push(Leg {
+                    prover,
+                    route,
+                    receipts,
+                });
+            }
+            // `:route source` belongs to the Agda leg. Under the gap 4
+            // proposal (both profiles), a claim with no Agda leg may have its
+            // module's own prover as its single, `source` leg; such a claim
+            // stays ungraded.
+            let has_agda = legs.iter().any(|l| l.prover == "agda");
+            for l in &legs {
+                let ok = if l.prover == "agda" {
+                    l.route == "source"
+                } else {
+                    l.route != "source" || (!has_agda && legs.len() == 1)
+                };
+                if !ok {
+                    bail!(
+                        "claim {id:?}: route source belongs to the agda leg, or to a \
+                         claim's single non-agda leg (got {} {})",
+                        l.prover,
+                        l.route
+                    );
+                }
             }
             claims.push(Claim { id, theorems, legs });
         }
@@ -749,15 +911,22 @@ impl ReceiptDeed {
         let Some(verdict) = r.verdict else {
             return Derivation::unknown(Why::NoVerdict);
         };
+        // §8.4: a leg whose current receipt reports an axiom with a
+        // disposition other than `c` does not count.
+        let inadmissible: Vec<String> = r
+            .axioms
+            .iter()
+            .flatten()
+            .filter(|(_, d)| d != "c")
+            .map(|(n, _)| n.clone())
+            .collect();
+        if !inadmissible.is_empty() {
+            return Derivation::unknown(Why::InadmissibleAxioms(inadmissible));
+        }
         let Some(lint) = &r.lint else {
             return Derivation::unknown(Why::NoLintEvidence);
         };
-        let mut capped = cap_by_lints(verdict, lint.findings.iter().map(|f| f.rule.as_str()));
-        // A recorded axiom caps the result at proven-with-postulates (§5),
-        // whatever the recorded verdict says.
-        if !r.axioms.is_empty() && capped == Verdict::Proven {
-            capped = Verdict::Postulated;
-        }
+        let capped = cap_by_lints(verdict, lint.findings.iter().map(|f| f.rule.as_str()));
         let blocks: Vec<String> = lint
             .findings
             .iter()

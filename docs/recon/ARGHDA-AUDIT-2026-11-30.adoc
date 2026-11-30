@@ -338,11 +338,20 @@ queue. These fixes are made on top of PR #67, with tests in
 * `promote` runs `check` and refuses anything but `proven-eligible` (§1.3).
 * `reason --workspace` reads `proven/` as a note, never a verdict (§1.3).
 * The evidence label names the prover that ran, or says none ran (§1.3).
-* `(axioms …)` caps the derived verdict at `postulated`. A `:verdict proven`
-  beside a `debt` axiom is refused (§2.2 item 1).
-* The verdict `environment` (name ruled 2026-11-30) covers a file the backend does not
-  read, and an Agda run that stops on an import or library before judging
-  the proof (§2.2 item 4).
+* `(axioms …)` (§2.2 item 1) is now read by #67 itself (commit `07e4bb9`,
+  made in parallel by another session). A `b` or `debt` axiom derives
+  `unknown`, because the leg does not count (§8.4). A `c` axiom leaves
+  `proven`. Two stricter rules relayed by the hub were *not* merged, because
+  #67's tests assert the opposite: capping a `c` axiom at
+  proven-with-postulates (§5), and refusing `:verdict proven` beside a debt
+  axiom. They are open owner decisions.
+* The verdict `environment` (name ruled 2026-11-30) covers a file the
+  backend does not read, and an Agda run that stops on an import or library
+  before judging the proof (§2.2 item 4).
+** #67 adds a canary (`77e5bf5`): when a file errors, a known-good file is
+   re-run.
+** If the canary also fails, #67 reports `unavailable`, not `environment`.
+   Aligning the two is an open owner decision.
 
 Each integration test failed on `5c4451a` (5 of 6; the sixth is the
 positive control) and passes after the fixes. Section §2.2 items 2, 3, 5,

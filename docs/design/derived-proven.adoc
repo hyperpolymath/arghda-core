@@ -245,6 +245,15 @@ and are not proven-eligible are the point of the verdict layer:
   - `EchidnaPareto.TrustLevel.value_pos` depends on `[propext]`.
   - `EchidnaPareto.dominates_transitive` depends on `[propext, Quot.sound]`.
   Both would be Proven. The defect costs completeness, not soundness.
+  After the oracle fix (#66, `88f0d27`), the 16 Lean files re-run as follows:
+  - 9 proven (was 1): the 8 that moved were `unknown`.
+  - 3 rejected, as before.
+  - The 2 `lakefile.lean` files read `postulated`. Lake's DSL generates
+    declarations that depend on `Lake.ModuleData.o` axioms, so the verdict is
+    accurate, but a lakefile is configuration and should not be audited as a
+    proof at all.
+  - 2 files define no constants of their own and stay `unknown`, marked
+    `degraded`.
 * *2 Agda files* (`proofs/agda/Basic.agda`, `tests/live_goals/Identity.agda`)
   exit 0 but are hard-blocked by `missing-safe-pragma`. echidna's CI passes
   `--safe` on the command line, not in the file. This mirrors echo-types'
@@ -299,10 +308,22 @@ it: 7 refuted files exit 0.
 
 Defects found, to fix in arghda:
 
-* Lean axiom audit: track the `namespace` / `end` stack in `decl_names`.
-* An environment failure, such as a locale error or a missing library, is
-  classed as rejected. It should be its own verdict, as `unavailable` already
-  is.
+* Lean axiom audit: it missed declarations inside a `namespace`. *Fixed* on
+  #66 (owner ruling 2026-11-25: oracle plus fallback). A copy of the file is
+  compiled, and a separate program imports it, lists the constants whose home
+  module is the copy, and collects their axioms, on nonce-marked lines. The
+  text scanner runs only when the oracle cannot, and the output then says
+  `degraded`.
+* File discovery treats `lakefile.lean` as a proof file. It should be skipped,
+  as configuration.
+* An environment failure, such as a locale error, was classed as rejected.
+  *Fixed* on #66 (owner ruling 2026-11-25: a canary, lazy on failure). When a
+  file errors, the backend's known-good canary runs in a directory named
+  `canary-⊤`. If the canary fails too, the file reads `backend-unavailable`,
+  with "environment failure" in its output. The fix was checked on two real
+  cases: Agda under `LC_ALL=C`, and Agda 2.6.3 reading 2.7.0.1's data
+  directory. The canary imports nothing, so a missing library still reads
+  `rejected`.
 * The lint takes no account of the CI's invocation (command-line `--safe`,
   entry points). A receipt writer must record that invocation anyway
   (`:invocation`), so the lint should read it from there.

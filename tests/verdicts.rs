@@ -28,8 +28,8 @@
 
 use arghda_core::lint::LintContext;
 use arghda_core::{
-    run_lints, Agda, AgdaCubical, Backend, Coq, Idris2, Isabelle, Lean, Mizar, RuleConfig, Smt,
-    Verdict,
+    check_with_canary, run_lints, Agda, AgdaCubical, Backend, Coq, Idris2, Isabelle, Lean, Mizar,
+    RuleConfig, Smt, Verdict,
 };
 use std::path::{Path, PathBuf};
 
@@ -208,6 +208,10 @@ fn lean4_verdicts() {
             ("admitted-sorry", Verdict::Admitted),
             ("postulated-axiom", Verdict::Postulated),
             ("error-broken", Verdict::Error),
+            // The Lean oracle (owner ruling 2026-11-25): declarations inside a
+            // namespace, private ones and generated ones are audited.
+            ("proven-namespaced", Verdict::Proven),
+            ("postulated-namespaced", Verdict::Postulated),
         ],
     );
 }
@@ -270,4 +274,44 @@ fn z3_verdicts() {
 #[ignore = "needs the real provers; run with `just verdicts`"]
 fn cvc5_verdicts() {
     run_matrix(&Smt::cvc5(), &smt_cases());
+}
+
+/// The canary must be accepted by the real tool, in the non-ASCII directory
+/// it runs in, or every real error would be misread as a broken
+/// environment. Through `check_with_canary`, a file that really errors must
+/// therefore still read `Error`, not `Unavailable`.
+fn canary_keeps_a_real_error(backend: &dyn Backend, fixture_backend: &str) {
+    let name = backend.name();
+    assert!(backend.canary().is_some(), "{name}: no canary");
+    let tmp = tempfile::tempdir().unwrap();
+    let file = stage(&case_dir(fixture_backend, "error-broken"), tmp.path());
+    if backend.check_file(&file, tmp.path()).unwrap().verdict == Verdict::Unavailable {
+        assert!(
+            allowed_missing(name),
+            "{name}: tool unavailable (install it, or name `{name}` in ARGHDA_ALLOW_MISSING)"
+        );
+        eprintln!("SKIP (tool unavailable): {name}/canary");
+        return;
+    }
+    let out = check_with_canary(backend, &file, tmp.path()).unwrap();
+    assert_eq!(
+        out.verdict,
+        Verdict::Error,
+        "{name}: the canary was not accepted, so a real error read as {:?}\n{}",
+        out.verdict,
+        out.output_tail
+    );
+}
+
+#[test]
+#[ignore = "needs the real provers; run with `just verdicts`"]
+fn every_canary_is_accepted_by_its_tool() {
+    canary_keeps_a_real_error(&Agda, "agda");
+    canary_keeps_a_real_error(&AgdaCubical, "agda");
+    canary_keeps_a_real_error(&Idris2, "idris2");
+    canary_keeps_a_real_error(&Lean, "lean4");
+    canary_keeps_a_real_error(&Coq, "coq");
+    canary_keeps_a_real_error(&Smt::z3(), "z3");
+    canary_keeps_a_real_error(&Smt::cvc5(), "cvc5");
+    canary_keeps_a_real_error(&Mizar, "mizar");
 }

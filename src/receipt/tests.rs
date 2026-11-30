@@ -49,7 +49,7 @@ fn deed_with(files: &[(String, String)], extra: &str, state: &str) -> String {
     format!(
         "(praxis-deed :schema-version \"1.0.0\" :profile workspace-receipt
            (claim :id \"M\" (theorem :name \"m-thm\")
-             (leg :prover agda
+             (leg :prover agda :route source :token proven :state AGDA-VERIFIED
                (receipt :checker \"agda 2.6.3\" :invocation \"agda --safe --without-K\"
                         :inputs-sha256 \"{d}\" :state {state} {reason} {extra}
                         (inputs-manifest {manifest})))))",
@@ -413,7 +413,8 @@ fn worktree_manifest_sorts_bytewise_and_digests() {
     assert!(worktree_manifest(dir.path(), &["../x".to_string()]).is_err());
     // A carriage return can reach the path rule only through this API (a
     // deed string cannot hold one); `sha256sum` escapes it, so it is refused.
-    std::fs::write(dir.path().join("C\r.agda"), b"c").unwrap();
+    // The path rule runs before any file access, so no such file is made
+    // (Windows could not create one).
     let e = worktree_manifest(dir.path(), &["C\r.agda".to_string()]).unwrap_err();
     assert!(
         e.to_string().contains("control character or a backslash"),
@@ -482,47 +483,167 @@ fn derived_proven_implies_the_receipt_rule() {
     assert_eq!(proven, 2);
 }
 
-// ---- (axioms …) carries into the verdict (audit 2026-11-30, gap (a)) ----
+// Review on #67 (2026-11-30): five gaps, each checked against
+// PROOF-POLICY §8.5.1 and deed_lint.js at standards main.
 
 #[test]
-fn a_debt_axiom_under_a_proven_verdict_is_refused() {
-    // PROOF-POLICY §5: a result resting on a named axiom is
-    // proven-with-postulates, never proven, and §8.4: a non-`c` axiom stops a
-    // leg counting. A receipt that says `proven` and lists a debt axiom
-    // contradicts itself, so the reader refuses it.
-    let src = deed(
-        &format!(":verdict proven {CLEAN} (axioms (axiom :name \"funext\" :disposition debt))"),
-        "current",
+fn an_import_of_the_home_repository_is_refused() {
+    // The home repository's files belong in its own manifest (§8.5.1).
+    let extra = format!(":verdict proven {CLEAN}");
+    let one = vec![("lib/L.agda".to_string(), SHA_A.to_string())];
+    let base = deed(&extra, "current").replace(
+        ":profile workspace-receipt",
+        ":profile workspace-receipt :repository \"Own/Repo\"",
     );
-    let err = ReceiptDeed::parse(&src).unwrap_err();
-    assert!(format!("{err:#}").contains("debt"), "{err:#}");
-}
-
-#[test]
-fn a_recorded_axiom_caps_the_verdict_at_postulated() {
-    for disp in ["c", "b"] {
-        let d = derive(&format!(
-            ":verdict proven {CLEAN} (axioms (axiom :name \"propext\" :disposition {disp}))"
-        ));
-        assert_eq!(d.verdict, Verdict::Postulated, "disposition {disp}");
+    let add =
+        |clause: String| base.replace("(inputs-manifest", &format!("{clause} (inputs-manifest"));
+    assert!(ReceiptDeed::parse(&add(with_import("other/lib", &one, None))).is_ok());
+    for name in ["Own/Repo", "own/repo", "OWN/REPO"] {
+        let err = format!(
+            "{:#}",
+            ReceiptDeed::parse(&add(with_import(name, &one, None))).unwrap_err()
+        );
+        assert!(err.contains("is the home repository"), "{name}: {err}");
     }
 }
 
 #[test]
-fn an_empty_axioms_clause_leaves_proven() {
-    let d = derive(&format!(":verdict proven {CLEAN} (axioms)"));
-    assert_eq!(d.verdict, Verdict::Proven);
+fn axioms_are_read_entry_by_entry_and_only_c_counts() {
+    let with_axioms = |axioms: &str| {
+        let extra = format!(":verdict proven {CLEAN} {axioms}");
+        ReceiptDeed::parse(&deed(&extra, "current"))
+    };
+    // None reported, or only admissible ones: the receipt counts.
+    for ok in [
+        "(axioms)",
+        "(axioms (axiom :name \"propext\" :disposition c))",
+    ] {
+        let d = with_axioms(ok).unwrap().derive("M", "agda", &digest());
+        assert_eq!((d.verdict, d.why), (Verdict::Proven, Why::Recorded), "{ok}");
+    }
+    // A b or debt axiom: the leg does not count (§8.4).
+    for d in ["b", "debt"] {
+        let deed = with_axioms(&format!(
+            "(axioms (axiom :name \"propext\" :disposition c) (axiom :name \"A\" :disposition {d}))"
+        ))
+        .unwrap();
+        let got = deed.derive("M", "agda", &digest());
+        assert_eq!(got.verdict, Verdict::Unknown, "{d}");
+        assert_eq!(got.why, Why::InadmissibleAxioms(vec!["A".into()]), "{d}");
+    }
+    // Malformed entries are refused, each for its own reason.
+    for (bad, expect) in [
+        ("(axioms (axiom :name \"A\"))", "needs :disposition"),
+        (
+            "(axioms (axiom :name \"A\" :disposition z))",
+            "must be c, b or debt",
+        ),
+        ("(axioms (axiom :disposition c))", "non-blank :name"),
+        (
+            "(axioms (axiom :name \"  \" :disposition c))",
+            "non-blank :name",
+        ),
+        (
+            "(axioms (axiom :name \"A\" :disposition c) (axiom :name \"A\" :disposition c))",
+            "listed twice",
+        ),
+        (
+            "(axioms (axiom :name \"A\" :disposition c :colour red))",
+            "unknown field",
+        ),
+        ("(axioms (other))", "unknown"),
+    ] {
+        let err = format!("{:#}", with_axioms(bad).unwrap_err());
+        assert!(err.contains(expect), "{bad}: {err}");
+    }
 }
 
 #[test]
-fn a_malformed_axiom_entry_is_refused() {
-    for bad in [
-        "(axioms (axiom :name \"x\" :disposition maybe))",
-        "(axioms (axiom :disposition c))",
-        "(axioms (axiom :name \"x\" :disposition c :extra 1))",
-        "(axioms (other :name \"x\"))",
+fn leg_routes_follow_the_deed_lint_rules() {
+    let extra = format!(":verdict proven {CLEAN}");
+    let ok = deed(&extra, "current");
+    let agda_leg = "(leg :prover agda :route source :token proven :state AGDA-VERIFIED";
+    // An unavailable recheck leg beside the Agda leg is fine without receipts.
+    let with_unavailable = ok.replace(
+        agda_leg,
+        "(leg :prover lean :route unavailable :reason \"no transport yet\")\n             (leg :prover agda :route source :token proven :state AGDA-VERIFIED",
+    );
+    assert!(ReceiptDeed::parse(&with_unavailable).is_ok());
+    // The standards example has two unavailable legs and parses.
+    assert!(ReceiptDeed::parse(STANDARDS_EXAMPLE).is_ok());
+    // A claim with no Agda leg may have its own prover as its single source
+    // leg (the gap 4 proposal); its derivation is read as usual.
+    let lean_only = ok
+        .replace(
+            agda_leg,
+            "(leg :prover lean :route source :token proven :state LEAN-CHECKED",
+        )
+        .replace(":checker \"agda 2.6.3\"", ":checker \"lean 4.13.0\"");
+    let d = ReceiptDeed::parse(&lean_only).unwrap();
+    assert_eq!(d.derive("M", "lean", &digest()).verdict, Verdict::Proven);
+
+    for (src, expect) in [
+        // A receipt on an unavailable or waived leg (the review's case).
+        (
+            ok.replace(
+                agda_leg,
+                "(leg :prover agda :route unavailable :reason \"x\"",
+            ),
+            "carries no :token, :state or receipts",
+        ),
+        (
+            with_unavailable.replace(
+                ":route unavailable :reason \"no transport yet\")",
+                ":route waived)",
+            ),
+            "needs :reason",
+        ),
+        (ok.replace(":route source ", ""), "needs :route"),
+        (
+            ok.replace(":route source", ":route sideways"),
+            "unknown :route",
+        ),
+        (
+            ok.replace(":token proven", ":token green"),
+            "unknown :token",
+        ),
+        (
+            ok.replace(":state AGDA-VERIFIED", ":state FINE"),
+            "unknown :state",
+        ),
+        (ok.replace(" :token proven", ""), "needs :token and :state"),
+        // Source belongs to Agda, or to a claim's single non-Agda leg.
+        (
+            ok.replace(":route source", ":route transported"),
+            "route source belongs",
+        ),
+        (
+            with_unavailable.replace(
+                ":prover lean :route unavailable :reason \"no transport yet\"",
+                ":prover lean :route source :token proven :state LEAN-CHECKED",
+            ),
+            "route source belongs",
+        ),
     ] {
-        let src = deed(&format!(":verdict postulated {CLEAN} {bad}"), "current");
-        assert!(ReceiptDeed::parse(&src).is_err(), "accepted: {bad}");
+        let err = format!("{:#}", ReceiptDeed::parse(&src).unwrap_err());
+        assert!(err.contains(expect), "{expect}: {err}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn worktree_manifest_refuses_anything_but_a_regular_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("d")).unwrap();
+    let e = worktree_manifest(dir.path(), &["d".to_string()]).unwrap_err();
+    assert!(e.to_string().contains("not a regular file"), "{e}");
+    // A FIFO: reading it would block until a writer appears.
+    let fifo = dir.path().join("pipe");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    if made.map(|s| s.success()).unwrap_or(false) {
+        let e = worktree_manifest(dir.path(), &["pipe".to_string()]).unwrap_err();
+        assert!(e.to_string().contains("not a regular file"), "{e}");
+    } else {
+        eprintln!("SKIP: mkfifo is not available");
     }
 }

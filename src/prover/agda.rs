@@ -40,6 +40,10 @@ pub struct Agda;
 pub struct AgdaCubical;
 
 impl Backend for Agda {
+    fn canary(&self) -> Option<super::Canary> {
+        Some(super::Canary::AGDA)
+    }
+
     fn name(&self) -> &'static str {
         "agda"
     }
@@ -88,6 +92,10 @@ impl Backend for Agda {
 }
 
 impl Backend for AgdaCubical {
+    fn canary(&self) -> Option<super::Canary> {
+        Some(super::Canary::AGDA)
+    }
+
     fn name(&self) -> &'static str {
         "agda-cubical"
     }

@@ -80,16 +80,15 @@ impl Dispatch {
                         ),
                     ));
                 }
-                backend.check_file(file, include_root)
+                // An error is then checked against the backend's canary, so a
+                // broken environment does not read as a failed proof.
+                crate::prover::check_with_canary(backend, file, include_root)
             }
             Dispatch::Echidna { base_url } => Ok(echidna_stub(backend.kind(), base_url)),
         }
     }
 }
 
-/// The honest Echidna stub: the seam is wired and returns the standard
-/// `Outcome` shape, but reports `Unavailable` with a reason instead of
-/// fabricating a verdict.
 /// Whether `file`'s extension is one the backend reads. Fails closed: a file
 /// with no extension, or a literate variant the backend does not declare
 /// (`.lagda.md`), is not read.
@@ -99,6 +98,9 @@ fn backend_reads(backend: &dyn Backend, file: &Path) -> bool {
         .is_some_and(|e| backend.extensions().contains(&e))
 }
 
+/// The honest Echidna stub: the seam is wired and returns the standard
+/// `Outcome` shape, but reports `Unavailable` with a reason instead of
+/// fabricating a verdict.
 fn echidna_stub(kind: BackendKind, base_url: &str) -> Outcome {
     Outcome {
         available: false,

@@ -28,12 +28,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub mod agda;
+pub mod canary;
 pub mod idris2;
 pub mod isabelle;
 pub mod lean;
 pub mod mizar;
 pub mod rocq;
 pub mod smt;
+
+pub use canary::{check_with_canary, Canary};
 
 pub use agda::{Agda, AgdaCubical};
 pub use idris2::Idris2;
@@ -264,6 +267,14 @@ pub trait Backend: Send + Sync {
     /// only when the binary genuinely cannot be executed.
     fn probe(&self) -> Probe {
         probe_tool(self.name(), self.kind(), self.command())
+    }
+
+    /// A file this backend must accept, used by [`check_with_canary`] to
+    /// tell a broken environment from a failed proof. `None` (the default)
+    /// means no canary has been checked against the real tool, and an
+    /// `Error` is reported as it is.
+    fn canary(&self) -> Option<Canary> {
+        None
     }
 }
 
