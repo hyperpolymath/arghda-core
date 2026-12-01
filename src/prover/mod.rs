@@ -28,12 +28,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub mod agda;
+pub mod canary;
 pub mod idris2;
 pub mod isabelle;
 pub mod lean;
 pub mod mizar;
 pub mod rocq;
 pub mod smt;
+
+pub use canary::{check_with_canary, Canary};
 
 pub use agda::{Agda, AgdaCubical};
 pub use idris2::Idris2;
@@ -91,7 +94,25 @@ pub struct Outcome {
     pub available: bool,
     /// Process exit code, if the process ran.
     pub exit_code: Option<i32>,
-    /// `true` iff the tool exited 0 (assistant) / returned `unsat` (solver).
+    /// `true` iff this raw backend [`Outcome::verdict`] is
+    /// [`Verdict::Proven`]; a solver is `ok` on `unsat`. It describes the
+    /// backend result only, before lint caps, and the backends classify
+    /// differently:
+    ///
+    /// * Lean reads the tool's own output. A clean elaboration is only
+    ///   `Unknown` until a `#print axioms` audit runs; if the audit cannot run
+    ///   it stays `Unknown`, never `Proven`. `sorry` in the output, or
+    ///   `sorryAx` in the audit, makes it `Admitted`; any other axiom outside
+    ///   the standard three (`propext`, `Classical.choice`, `Quot.sound`)
+    ///   makes it `Postulated`. A file whose audit shows only those three is
+    ///   `Proven` and `ok`.
+    /// * Coq and Isabelle scan the *source* after a successful run (for
+    ///   `Admitted`, `sorry`, axioms and the like).
+    /// * Agda and Idris2 read only the exit status. A file the tool accepts
+    ///   despite an Idris2 `?hole`, or a postulate in a non-`--safe` Agda
+    ///   file, is `Proven` and `ok` here. `arghda check` handles these through
+    ///   the lint pack: an unjustified postulate is a hard block (`rejected`),
+    ///   and a hole is capped at `admitted` (`reason::cap_by_lints`).
     pub ok: bool,
     /// Last few lines of combined stdout+stderr (for surfacing errors).
     pub output_tail: String,
@@ -227,6 +248,14 @@ pub trait Backend: Send + Sync {
     /// only when the binary genuinely cannot be executed.
     fn probe(&self) -> Probe {
         probe_tool(self.name(), self.kind(), self.command())
+    }
+
+    /// A file this backend must accept, used by [`check_with_canary`] to
+    /// tell a broken environment from a failed proof. `None` (the default)
+    /// means no canary has been checked against the real tool, and an
+    /// `Error` is reported as it is.
+    fn canary(&self) -> Option<Canary> {
+        None
     }
 }
 

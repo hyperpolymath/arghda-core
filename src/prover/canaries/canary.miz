@@ -1,0 +1,5 @@
+:: SPDX-License-Identifier: MPL-2.0
+:: arghda canary: an article this backend must accept. It is run only when
+:: a real article errors, to tell a broken environment from a failed proof.
+environ
+begin
