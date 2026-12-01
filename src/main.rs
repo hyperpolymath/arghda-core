@@ -506,10 +506,16 @@ fn check(
                     .map(|c| c.to_string())
                     .unwrap_or_else(|| "?".into()),
             );
+            // The tool ran but could not judge the file (wrong file type, an
+            // unresolvable import, or a failed canary): say why.
+            if outcome.verdict == Verdict::Environment {
+                if let Some(why) = outcome.output_tail.lines().find(|l| !l.trim().is_empty()) {
+                    println!("  {}: {}", backend.name(), why.trim());
+                }
+            }
         } else {
             // An empty tail means the binary was not found; otherwise the
-            // tail says why the tool could not be used here (for example a
-            // failed canary: a broken environment, not a missing binary).
+            // tail says why the tool could not be used here.
             match outcome.output_tail.lines().next() {
                 Some(why) if !why.trim().is_empty() => {
                     println!("  {}: {} (typecheck skipped)", backend.name(), why.trim())
