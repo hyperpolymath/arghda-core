@@ -355,10 +355,25 @@ queue. These fixes are made on top of PR #67, with tests in
 Each ruling has a negative control that failed before its fix (commits
 `53da90f`, `a454af9`).
 
-*Not run:* the Lean verdict matrix, because Lean is not installed here and
-the install was refused in this session. #67's `proven-namespaced` fixture
-uses `decide` and may depend on `propext`. If it does, its expected
-`Proven` must become `Postulated` under decision 8.
+*Not run here:* the Lean verdict matrix, because Lean is not installed here
+and the install was refused in this session.
+
+*Run by the hub session* (reported 2026-12-01; local, not CI; not re-run
+here):
+
+* Toolchain: Lean 4.13.0 (release `6d22e0e5cc5a`) from the official Linux
+  zip. Its SHA-256 `951dcf61…c839ee93` was recorded but not verified,
+  because Lean publishes no checksum.
+* Source: a fresh clone of `claude/arghda-soundness` at `20b0fe1`.
+* Command: `ARGHDA_ALLOW_MISSING=idris2,coq,isabelle,mizar cargo test
+  --test verdicts -- --ignored lean4`. Lean is not in the allow-list, so a
+  missing tool would have failed, not skipped.
+* Result: `lean4_verdicts` 1 passed, 0 failed.
+* `proven-namespaced` still reads `Proven` under decision 8, so
+  `cases l <;> decide` there uses no axiom.
+
+The risk this audit raised, that decision 8 would turn the fixture's
+expected `Proven` into `Postulated`, does not apply to it.
 
 Each integration test failed on `5c4451a` (5 of 6; the sixth is the
 positive control) and passes after the fixes. Section §2.2 items 2, 3, 5,
