@@ -513,24 +513,33 @@ fn axioms_are_read_entry_by_entry_and_only_c_counts() {
         let extra = format!(":verdict proven {CLEAN} {axioms}");
         ReceiptDeed::parse(&deed(&extra, "current"))
     };
-    // None reported, or only admissible ones: the receipt counts.
-    for ok in [
-        "(axioms)",
-        "(axioms (axiom :name \"propext\" :disposition c))",
+    // None reported: proven. Only admissible (`c`) ones: the receipt counts
+    // (§8.4), but the §5 token is proven-with-postulates (owner ruling
+    // 2026-12-01, which changed this test's earlier `Proven` expectation).
+    for (ok, want) in [
+        ("(axioms)", Verdict::Proven),
+        (
+            "(axioms (axiom :name \"propext\" :disposition c))",
+            Verdict::Postulated,
+        ),
     ] {
         let d = with_axioms(ok).unwrap().derive("M", "agda", &digest());
-        assert_eq!((d.verdict, d.why), (Verdict::Proven, Why::Recorded), "{ok}");
+        assert_eq!((d.verdict, d.why), (want, Why::Recorded), "{ok}");
     }
-    // A b or debt axiom: the leg does not count (§8.4).
-    for d in ["b", "debt"] {
-        let deed = with_axioms(&format!(
-            "(axioms (axiom :name \"propext\" :disposition c) (axiom :name \"A\" :disposition {d}))"
-        ))
-        .unwrap();
-        let got = deed.derive("M", "agda", &digest());
-        assert_eq!(got.verdict, Verdict::Unknown, "{d}");
-        assert_eq!(got.why, Why::InadmissibleAxioms(vec!["A".into()]), "{d}");
-    }
+    // A b axiom: the leg does not count (§8.4).
+    let deed = with_axioms(
+        "(axioms (axiom :name \"propext\" :disposition c) (axiom :name \"A\" :disposition b))",
+    )
+    .unwrap();
+    let got = deed.derive("M", "agda", &digest());
+    assert_eq!(got.verdict, Verdict::Unknown);
+    assert_eq!(got.why, Why::InadmissibleAxioms(vec!["A".into()]));
+    // A debt axiom beside :verdict proven: refused at parse (ruling
+    // 2026-12-01; see verdict_proven_beside_a_debt_axiom_is_refused_at_parse).
+    assert!(with_axioms(
+        "(axioms (axiom :name \"propext\" :disposition c) (axiom :name \"A\" :disposition debt))"
+    )
+    .is_err());
     // Malformed entries are refused, each for its own reason.
     for (bad, expect) in [
         ("(axioms (axiom :name \"A\"))", "needs :disposition"),
@@ -646,4 +655,34 @@ fn worktree_manifest_refuses_anything_but_a_regular_file() {
     } else {
         eprintln!("SKIP: mkfifo is not available");
     }
+}
+
+// ---- Owner rulings 2026-12-01 (audit decisions 8 and 9) ----
+
+#[test]
+fn a_c_axiom_caps_the_status_token_at_postulated() {
+    // Ruling 8: a `c` axiom lets the leg count (§8.4), but the result still
+    // rests on it, so the §5 status token is proven-with-postulates.
+    let extra =
+        format!(":verdict proven {CLEAN} (axioms (axiom :name \"propext\" :disposition c))");
+    let d = ReceiptDeed::parse(&deed(&extra, "current"))
+        .unwrap()
+        .derive("M", "agda", &digest());
+    assert_eq!(d.verdict, Verdict::Postulated);
+}
+
+#[test]
+fn verdict_proven_beside_a_debt_axiom_is_refused_at_parse() {
+    // Ruling 9: the receipt contradicts itself, so it does not parse.
+    let extra = format!(":verdict proven {CLEAN} (axioms (axiom :name \"A\" :disposition debt))");
+    let err = ReceiptDeed::parse(&deed(&extra, "current")).unwrap_err();
+    assert!(format!("{err:#}").contains("debt"), "{err:#}");
+    // A receipt that does not claim proven may still list a debt axiom; it
+    // parses, and the leg does not count (§8.4).
+    let extra =
+        format!(":verdict postulated {CLEAN} (axioms (axiom :name \"A\" :disposition debt))");
+    let d = ReceiptDeed::parse(&deed(&extra, "current"))
+        .unwrap()
+        .derive("M", "agda", &digest());
+    assert_eq!(d.verdict, Verdict::Unknown);
 }

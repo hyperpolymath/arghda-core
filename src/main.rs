@@ -173,8 +173,18 @@ enum Cmd {
     },
     /// Claim a file: inbox -> working.
     Claim { workspace: PathBuf, file: String },
-    /// Promote a file: working -> proven.
-    Promote { workspace: PathBuf, file: String },
+    /// Promote a file: working -> proven, only if `check` on it is
+    /// `proven-eligible` (otherwise refused; the file stays in working/).
+    Promote {
+        workspace: PathBuf,
+        file: String,
+        /// Backend that checks the file before it moves.
+        #[arg(long, default_value = "agda")]
+        backend: String,
+        /// Where the check runs: `local` (default) or `echidna[=<url>]`.
+        #[arg(long, default_value = "local")]
+        dispatch: String,
+    },
     /// Reject a file: working -> rejected.
     Reject { workspace: PathBuf, file: String },
     /// Re-queue a file: rejected -> inbox.
@@ -275,9 +285,12 @@ fn main() -> Result<()> {
         Cmd::Claim { workspace, file } => {
             transition(&workspace, &file, State::Inbox, State::Working)?
         }
-        Cmd::Promote { workspace, file } => {
-            transition(&workspace, &file, State::Working, State::Proven)?
-        }
+        Cmd::Promote {
+            workspace,
+            file,
+            backend,
+            dispatch,
+        } => promote(&workspace, &file, &backend, &dispatch)?,
         Cmd::Reject { workspace, file } => {
             transition(&workspace, &file, State::Working, State::Rejected)?
         }
@@ -470,46 +483,8 @@ fn check(
         }
     };
 
-    // The orphan rule self-skips when the file is its own root, which is
-    // exactly what a single-file check wants.
     let backend = backend_for(backend_name)?;
-    let rules = backend.lint_rules(&RuleConfig::default())?;
-    let roots = [file.to_path_buf()];
-    let ctx = LintContext {
-        include_root,
-        entry_modules: &roots,
-    };
-    let report =
-        run_lints(file, &ctx, &rules).with_context(|| format!("linting {}", file.display()))?;
-    let outcome = Dispatch::parse(dispatch)?.run(backend.as_ref(), file, include_root)?;
-
-    // Honest verdict: a lint hard-block rejects; otherwise report the
-    // backend's verdict AFTER the same lint caps the reasoning graph applies
-    // (`cap_by_lints`), so a warn-level escape hatch — an Idris2 `?hole`, an
-    // Agda `TERMINATING` — reads `admitted`, never `proven-eligible`. Only an
-    // uncapped `Proven` (with no hard block) is "proven-eligible" — a
-    // clean-but-unaudited Lean file is `unknown`, an SMT `sat` is `refuted`,
-    // never silently "rejected"/"ok". The raw backend verdict is still
-    // reported under `backend.verdict`.
-    let capped = arghda_core::cap_by_lints(
-        outcome.verdict,
-        report.diagnostics.iter().map(|d| d.rule.as_str()),
-    );
-    let verdict = if !outcome.available {
-        "backend-unavailable"
-    } else if report.has_hard_block() {
-        "rejected"
-    } else {
-        match capped {
-            Verdict::Proven => "proven-eligible",
-            Verdict::Refuted => "refuted",
-            Verdict::Unknown => "unknown",
-            Verdict::Admitted => "admitted",
-            Verdict::Postulated => "postulated",
-            Verdict::Error => "rejected",
-            Verdict::Unavailable => "backend-unavailable",
-        }
-    };
+    let (outcome, report, verdict) = check_verdict(file, include_root, backend.as_ref(), dispatch)?;
 
     if json {
         let payload = serde_json::json!({
@@ -531,10 +506,16 @@ fn check(
                     .map(|c| c.to_string())
                     .unwrap_or_else(|| "?".into()),
             );
+            // The tool ran but could not judge the file (wrong file type, an
+            // unresolvable import, or a failed canary): say why.
+            if outcome.verdict == Verdict::Environment {
+                if let Some(why) = outcome.output_tail.lines().find(|l| !l.trim().is_empty()) {
+                    println!("  {}: {}", backend.name(), why.trim());
+                }
+            }
         } else {
             // An empty tail means the binary was not found; otherwise the
-            // tail says why the tool could not be used here (for example a
-            // failed canary: a broken environment, not a missing binary).
+            // tail says why the tool could not be used here.
             match outcome.output_tail.lines().next() {
                 Some(why) if !why.trim().is_empty() => {
                     println!("  {}: {} (typecheck skipped)", backend.name(), why.trim())
@@ -550,6 +531,104 @@ fn check(
         }
         println!("  verdict: {verdict}");
     }
+    Ok(())
+}
+
+/// Lint `file`, run the backend on it, and combine the two into `check`'s
+/// verdict word. `promote` uses the same function, so the gate and the
+/// command a user runs by hand cannot disagree.
+fn check_verdict(
+    file: &Path,
+    include_root: &Path,
+    backend: &dyn Backend,
+    dispatch: &str,
+) -> Result<(
+    arghda_core::Outcome,
+    arghda_core::diagnostic::LintReport,
+    &'static str,
+)> {
+    // The orphan rule self-skips when the file is its own root, which is
+    // exactly what a single-file check wants.
+    let rules = backend.lint_rules(&RuleConfig::default())?;
+    let roots = [file.to_path_buf()];
+    let ctx = LintContext {
+        include_root,
+        entry_modules: &roots,
+    };
+    let report =
+        run_lints(file, &ctx, &rules).with_context(|| format!("linting {}", file.display()))?;
+    let outcome = Dispatch::parse(dispatch)?.run(backend, file, include_root)?;
+
+    // Honest verdict: a lint hard-block rejects; otherwise report the
+    // backend's verdict AFTER the same lint caps the reasoning graph applies
+    // (`cap_by_lints`), so a warn-level escape hatch — an Idris2 `?hole`, an
+    // Agda `TERMINATING` — reads `admitted`, never `proven-eligible`. Only an
+    // uncapped `Proven` (with no hard block) is "proven-eligible" — a
+    // clean-but-unaudited Lean file is `unknown`, an SMT `sat` is `refuted`,
+    // never silently "rejected"/"ok". The raw backend verdict is still
+    // reported under `backend.verdict`.
+    let capped = arghda_core::cap_by_lints(
+        outcome.verdict,
+        report.diagnostics.iter().map(|d| d.rule.as_str()),
+    );
+    let verdict = if !outcome.available {
+        "backend-unavailable"
+    } else if outcome.verdict == Verdict::Environment {
+        // The backend could not judge the file, so neither its verdict nor a
+        // lint pack written for its language says anything about the proof.
+        "environment"
+    } else if report.has_hard_block() {
+        "rejected"
+    } else {
+        match capped {
+            Verdict::Proven => "proven-eligible",
+            Verdict::Refuted => "refuted",
+            Verdict::Unknown => "unknown",
+            Verdict::Admitted => "admitted",
+            Verdict::Postulated => "postulated",
+            Verdict::Error => "rejected",
+            Verdict::Unavailable => "backend-unavailable",
+            Verdict::Environment => "environment",
+        }
+    };
+    Ok((outcome, report, verdict))
+}
+
+/// `promote`, gated: the file moves `working -> proven` only when `check`
+/// on it gives `proven-eligible` now. Every other verdict, including an
+/// absent prover, refuses and leaves the file in `working/` (fail closed;
+/// audit 2026-11-30 §1.3). This gate writes no receipt, so `proven/` is
+/// still not evidence on its own; see `reason::workspace_notes`.
+fn promote(workspace: &Path, file: &str, backend_name: &str, dispatch: &str) -> Result<()> {
+    let ws = Workspace::open(workspace)?;
+    let path = ws.state_dir(State::Working).join(file);
+    if !path.is_file() {
+        anyhow::bail!("{file} is not in working/");
+    }
+    let include_root = ws.state_dir(State::Working);
+    let backend = backend_for(backend_name)?;
+    let (outcome, report, verdict) =
+        check_verdict(&path, &include_root, backend.as_ref(), dispatch)?;
+    if verdict != "proven-eligible" {
+        eprintln!("refused: {file} stays in working/ (check verdict: {verdict})");
+        for d in &report.diagnostics {
+            eprintln!("  [{}] {}: {}", sev_tag(d.severity), d.rule, d.message);
+        }
+        if !outcome.output_tail.is_empty() {
+            eprintln!("  {}: {}", backend.name(), outcome.output_tail);
+        }
+        anyhow::bail!("promote refused: check verdict is `{verdict}`, not `proven-eligible`");
+    }
+    ws.transition(
+        file,
+        State::Working,
+        State::Proven,
+        Some(format!("check: {} {verdict}", backend.name())),
+    )?;
+    println!(
+        "{file}: working -> proven (check: {} {verdict})",
+        backend.name()
+    );
     Ok(())
 }
 
@@ -606,13 +685,15 @@ fn reason(
         backend.as_ref(),
     )?;
 
-    // Real prover verdicts by module id, plus the stale set.
+    // Real prover verdicts by module id. No stale set: staleness was only
+    // ever about a location-derived `Proven`, which no longer exists, and a
+    // workspace note reports it instead.
     let mut verdicts = std::collections::BTreeMap::new();
-    let mut stale = std::collections::BTreeSet::new();
+    let stale = std::collections::BTreeSet::new();
 
-    // Source 1 — a workspace's `proven/` state (no re-check). The pure
-    // mapping lives in `reason::workspace_verdicts`; here we just read the
-    // proven + stale basename sets off the workspace and feed them in.
+    // A workspace's `proven/` state gives notes, never verdicts: location is
+    // not evidence (`reason::workspace_notes`).
+    let mut notes = std::collections::BTreeMap::new();
     if let Some(ws_path) = workspace {
         let ws = Workspace::open(ws_path)?;
         let proven: std::collections::BTreeSet<String> = ws
@@ -622,13 +703,11 @@ fn reason(
             .collect();
         let stale_names: std::collections::BTreeSet<String> =
             ws.stale_proven()?.into_iter().map(|e| e.file).collect();
-        let (wv, ws_stale) = arghda_core::workspace_verdicts(&dag_doc, &proven, &stale_names);
-        verdicts.extend(wv);
-        stale.extend(ws_stale);
+        notes = arghda_core::workspace_notes(&dag_doc, &proven, &stale_names);
     }
 
-    // Source 2 — `--check`: typecheck each node for real (honest exit codes).
-    // A fresh check is authoritative, so it overrides workspace verdicts.
+    // `--check`: typecheck each node for real (honest exit codes). These
+    // are the only verdicts the graph receives.
     if do_check {
         let route = Dispatch::parse(dispatch)?;
         for node in &dag_doc.nodes {
@@ -636,12 +715,12 @@ fn reason(
             let outcome = route.run(backend.as_ref(), &file, include_root)?;
             if outcome.available {
                 verdicts.insert(node.id.clone(), outcome.verdict);
-                stale.remove(&node.id); // a fresh real verdict is not stale
             }
         }
     }
 
-    let doc = build_reason(dag_doc, backend.as_ref(), &verdicts, &stale);
+    let mut doc = build_reason(dag_doc, backend.as_ref(), &verdicts, &stale);
+    arghda_core::annotate_reason(&mut doc, &notes);
     println!("{}", serde_json::to_string_pretty(&doc)?);
     Ok(())
 }

@@ -1,4 +1,9 @@
-// SPDX-License-Identifier: CC-BY-SA-4.0
+|State-machine transitions; each is a file move logged to
+`+.arghda/events.jsonl+`. `+promote+` first runs `+check+` (lint pack
+plus prover, `+--backend+`) and refuses unless the verdict is
+`+proven-eligible+`; an absent prover refuses too. Sitting in `+proven/+`
+is still not evidence: `+reason+` `+--workspace+` reports it as a note,
+never as a verdict.// SPDX-License-Identifier: CC-BY-SA-4.0
 https://github.com/sponsors/hyperpolymath[image:https://img.shields.io/badge/Sponsor-%E2%9D%A4-pink?logo=github[Sponsor]]
 https://www.mozilla.org/MPL/2.0/[image:https://img.shields.io/badge/License-MPL_2.0-blue.svg[License]]
 

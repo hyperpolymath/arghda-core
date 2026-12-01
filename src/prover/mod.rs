@@ -80,6 +80,13 @@ pub enum Verdict {
     Error,
     /// The tool was not found / could not be executed.
     Unavailable,
+    /// The tool ran (or was asked to run) but could not judge the proof: the
+    /// file is not one the backend reads, or the run stopped on its
+    /// environment (an import or library it cannot find) before checking
+    /// anything. Not a proof failure, and never evidence for one: it fails
+    /// closed and never yields a receipt. Name ruled by the owner on
+    /// 2026-11-30 (audit decision 4).
+    Environment,
 }
 
 /// The result of a [`Backend::check_file`] invocation.
@@ -132,6 +139,18 @@ impl Outcome {
             output_tail: String::new(),
             kind,
             verdict: Verdict::Unavailable,
+        }
+    }
+
+    /// The tool could not judge the file (see [`Verdict::Environment`]).
+    pub fn environment(kind: BackendKind, why: impl Into<String>) -> Self {
+        Self {
+            available: true,
+            exit_code: None,
+            ok: false,
+            output_tail: why.into(),
+            kind,
+            verdict: Verdict::Environment,
         }
     }
 }

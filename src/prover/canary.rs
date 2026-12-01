@@ -14,8 +14,9 @@
 //! the tool must accept (owner ruling 2026-11-25: lazy, on failure). If the
 //! canary is accepted, the environment works and the error stands. If the
 //! canary fails too, the file's result is not a proof verdict: it becomes
-//! [`Verdict::Unavailable`] with `available: false`, the same form the
-//! Echidna stub uses, and the output says why.
+//! [`Verdict::Environment`] (the tool ran, so `available` stays true, but it
+//! could not judge the file; owner ruling 2026-12-01), and the output says
+//! why.
 //!
 //! The canary result is cached per backend for the life of the process, so
 //! a broken environment costs one extra run, not one per file.
@@ -26,7 +27,7 @@
 //! * An environment that fails intermittently can pass the canary and fail
 //!   the file; the file then reads `rejected`, which is the old behaviour.
 //! * None of this can make a result better than it was: an `Error` becomes
-//!   `Error` or `Unavailable`, never `Proven`.
+//!   `Error` or `Environment`, never `Proven`.
 
 use super::{Backend, Outcome, Verdict};
 use anyhow::Result;
@@ -183,10 +184,12 @@ fn environment_failure(backend: &str, out: Outcome, canary: Verdict, canary_tail
          verdict.\n--- canary output ---\n{canary_tail}\n--- file output ---\n{}",
         out.output_tail
     );
+    // `environment`, not `unavailable`: the tool ran but could not judge the
+    // file, so it is not a missing tool (owner ruling 2026-12-01).
     Outcome {
-        available: false,
+        available: true,
         ok: false,
-        verdict: Verdict::Unavailable,
+        verdict: Verdict::Environment,
         output_tail: tail,
         ..out
     }
@@ -317,12 +320,14 @@ mod tests {
     }
 
     #[test]
-    fn an_error_in_a_broken_environment_is_unavailable_and_runs_the_canary_once() {
+    fn an_error_in_a_broken_environment_is_environment_and_runs_the_canary_once() {
+        // Was `Unavailable` with `available: false` until the owner ruling of
+        // 2026-12-01 (audit decision 10).
         let b = Fake::new("fake-broken", true);
         for _ in 0..3 {
             let out = check_with_canary(&b, Path::new("bad.fake"), Path::new(".")).unwrap();
-            assert_eq!(out.verdict, Verdict::Unavailable);
-            assert!(!out.available && !out.ok);
+            assert_eq!(out.verdict, Verdict::Environment);
+            assert!(out.available && !out.ok);
             assert_eq!(out.exit_code, Some(1), "the file's own exit code is kept");
             assert!(out
                 .output_tail
@@ -330,6 +335,19 @@ mod tests {
             assert!(out.output_tail.contains("--- file output ---\nboom"));
         }
         assert_eq!(runs(&b), 1, "cached for the process");
+    }
+
+    #[test]
+    fn a_broken_environment_reads_environment_not_a_missing_tool() {
+        // Owner ruling 2026-12-01 (audit decision 10): when the canary shows
+        // the environment is broken, the verdict is `environment`, and the
+        // tool counts as present (it ran; it could not judge), so `check`
+        // and `reason` do not treat it as a missing tool.
+        let b = Fake::new("fake-broken-env", true);
+        let out = check_with_canary(&b, Path::new("bad.fake"), Path::new(".")).unwrap();
+        assert_eq!(out.verdict, Verdict::Environment);
+        assert!(out.available, "the tool ran; it is not missing");
+        assert!(!out.ok);
     }
 
     #[test]

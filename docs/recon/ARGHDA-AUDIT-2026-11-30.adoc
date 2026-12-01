@@ -1,0 +1,561 @@
+// SPDX-License-Identifier: CC-BY-SA-4.0
+= arghda-core audit, 2026-11-30: receipts first, then a read-only ladder
+:toc: macro
+
+Read-only audit. Nothing was committed, pushed or commented. Implementation
+waits until the seven projects ahead of arghda finish ("Arghda: audit now;
+implementation after those seven. Start with trustworthy proof receipts,
+then a read-only visual ladder").
+
+Evidence tags follow the proof-craft convention:
+
+* `[V]`: verified in this run, with a file path or a command.
+* `[A]`: argued from `[V]` facts, with the steps shown.
+* `[H]`: a hypothesis, not checked.
+
+A check that was not run is marked *NOT RUN*, never "passed".
+
+toc::[]
+
+== 0. What was read, at which commits
+
+|===
+|Source |Commit |Note
+
+|`hyperpolymath/arghda-core` `main` |`4116174` (2026-11-27) |shallow clone of 67 commits
+|PR #66 `claude/zen-newton-uv9o4h` |`b388b6a` |open, CI green, merge `blocked` (review)
+|PR #67 `claude/receipt-reader` |`5c4451a` (2026-11-25) |open, stacked on #66
+|`metadatastician/standards` |`b598ae8` (2026-11-30) |read only; JS not executed (see §1.4)
+|`hyperpolymath/mathesis` |`d9d1b63` |read only
+|===
+
+*The briefing's file list does not match the repository* `[V]`:
+
+* `main` has no `CLAUDE.md`, no `arghda-core_chora.deed`, no ROADMAP, no
+  `PROOF-STATUS`, and no `verification/` directory (`ls -a`, `find`).
+* Neither open branch adds any of them.
+* The repository still keeps its state in `.machine_readable/6a2/*.a2ml`,
+  although standards retired the A2ML format tree (standards#1696) and
+  adopted one deed per repository (standards#837).
+* The closest substitutes are:
+** the roadmap in `STATE.a2ml` (`[route-to-mvp]`, `[route-to-flying-logic]`);
+** the `docs/arghda-vision.adoc` phases;
+** the design note `docs/design/derived-proven.adoc`, which is on PR #67
+   only.
+
+This audit uses those substitutes. It derives IS / IS-NOT from the vision's
+"hard boundary" and `AGENTIC.a2ml` (§3.4).
+
+== 1. Ground truth from commands run
+
+Toolchain: rustc/cargo 1.97.0. Provers were installed for this run from the
+Ubuntu 24.04 archive: Agda 2.6.3, Z3 4.8.12 and cvc5 1.1.2. Idris2, Lean,
+Coq/Rocq, Isabelle and Mizar were *not* installed.
+
+=== 1.1 Builds, tests and gates
+
+[cols="3,2,2"]
+|===
+|Check |`main` `4116174` |PR #67 `5c4451a`
+
+|`cargo build --all-targets` |pass `[V]` |pass `[V]`
+|`cargo test` |178 passed, 0 ignored `[V]` |234 passed, *11 ignored* `[V]`
+|`cargo fmt --check` |pass `[V]` |pass `[V]`
+|`cargo clippy --all-targets -D warnings` (1.97) |pass `[V]` |pass `[V]`
+|`scripts/check-spdx.sh` |*FAIL*: 15 files have no header, exit 1 `[V]` |pass `[V]`
+|GitHub check "Build + test + clippy + fmt" |*failure* on `main` `[V]` (`gh api …/commits/main/check-runs`) |success on #66 `[V]`
+|===
+
+`main` is red in CI today. PR #66 fixes it by adding the SPDX headers and
+the clippy change that Rust 1.100 needs.
+
+=== 1.2 What the tests exercise, and what they don't
+
+* *On `main`, no test runs a prover* `[V]`. The 178 tests cover graph, lint,
+  DAG, hashing and state-machine logic. A backend that mapped a real prover
+  result to the wrong verdict could not fail any of them. PR #66's
+  description says the same.
+* *PR #66 adds a real-prover verdict matrix* (`tests/verdicts.rs`, 27
+  fixtures, 9 backends). The tests are `#[ignore]`d, so a plain
+  `cargo test` reports them as *ignored, not passed* `[V]`. That is honest,
+  but it means CI never runs them `[A]`.
+* *Run here, with real provers* `[V]`, using `cargo test --test verdicts
+  -- --ignored --exact <name>`:
+
+|===
+|Test |Result
+
+|`z3_verdicts` |pass (Z3 4.8.12)
+|`cvc5_verdicts` |pass (cvc5 1.1.2; the PR's evidence used 1.2.0)
+|`agda_verdicts` |pass (Agda 2.6.3)
+|`agda_postulate_is_green_to_the_tool_but_hard_blocked_by_lint` |pass
+|`agda_cubical_verdicts` |pass. *Limit:* the fixture uses no cubical library, so the cubical library itself is not exercised.
+|idris2, lean4, coq, isabelle, mizar |*NOT RUN*: tools not installed in this session
+|===
+
+=== 1.3 The defect the receipt work exists to fix, reproduced on `main`
+
+`[V]`, with Agda 2.6.3 and the `main` debug build:
+
+. `Wrong.agda` is lint-clean but ill-typed (`x : N; x = Set`). It went
+  through `claim`, then `promote`. `promote` exited 0 and ran neither the
+  prover nor the lint pack.
+. `arghda check proven/Wrong.agda` gave `agda: exit 42`, `verdict:
+  rejected`.
+. `arghda reason src --workspace ws` gave `"self_verdict":"proven",
+  "verdict_evidence":"prover: proven", "soundness":"sound"` for `Wrong`.
+. PR #67's build gives *the same output* `[V]`. Its reader is not wired in
+  yet, as its design note says.
+
+*Additional finding (new in this audit):* the evidence string says
+`prover: proven` although no prover ran. The verdict came from directory
+membership.
+
+* `src/reason/mod.rs:168` formats every supplied verdict as `prover: …`.
+* That includes verdicts from `workspace_verdicts`
+  (`src/reason/mod.rs:327`).
+
+So the provenance label misattributes the evidence, and the ladder must not
+inherit that bug `[A]`.
+
+=== 1.4 What is proved
+
+Nothing about arghda itself is mechanically proved `[V]`:
+
+* there is no Creusot, Verus or Idris2 artefact, and no proof ledger;
+* the design note states the invariant (§2.4) and says "Neither verifier
+  has been run on arghda yet".
+
+The 34 prover files in the tree are *all test fixtures*: `git ls-files`
+puts all 34 under `tests/fixtures/` `[V]`. Some are deliberately broken.
+
+*Beyond the repo:* mathesis's census classes arghda-core as `theory` with
+"32 own proof files, 15 declarations"
+(`docs/atlas/census/rows.jsonl:43`, census commit `e793355`) `[V]`. The same
+row says `fixture_files: 32`, so every one of those files is a fixture.
+arghda-core has no theory of its own. The atlas should show it as
+tooling with no proofs of its own `[A]`.
+
+*NOT RUN:* the cross-check of PR #67's Rust reader against the canonical
+`deed_lint.js`. This session's permission policy refused running JavaScript
+from the cloned standards repository. What was established without running
+it:
+
+* PR #67's fixture `standards-example_praxis.deed` is byte-identical to
+  standards' `1-formats/deed/tools/fixtures/proof-receipt/example_praxis.deed`
+  `[V]` (`diff`).
+* At standards `b598ae8`, `deed_lint.js` contains no `workspace-receipt`
+  profile `[V]` (grep).
+* No issue or PR in `metadatastician/standards` mentions `workspace-receipt`
+  or arghda's gap 1 to gap 4 proposal `[V]` (`gh api search/issues`). The
+  upstream proposal ruled on 2026-11-25 *has not been filed*.
+
+== 2. Proof receipts
+
+=== 2.1 What exists
+
+* *`main`:* no receipts.
+** `proven/` is a directory of files, and membership counts as proof (§1.3).
+** "Freshness" is arghda's own `closure_hash` of the file and its import
+   cone, stored with the promote event. It is not the §8.5.1 digest, and it
+   omits config files such as `.agda-lib` and the toolchain pins `[V]`
+   (README, `src/proven.rs`).
+* *PR #67:* a fixture-first receipt *reader* in `src/receipt/`.
+** `sexp.rs`: a fail-closed deed reader.
+** `mod.rs`: the §8.5.1 manifest rules (bytewise order, 64-hex digests, the
+   digest rebuilt from the manifest), closed field sets, lineage states, at
+   most one current receipt per leg, and `worktree_manifest` for
+   uncommitted snapshots.
+** It accepts four proposed extensions:
+*** `:verdict` (gap 3);
+*** `(lint …)` (gap 3);
+*** `(theorem …)` (gap 2);
+*** `:profile workspace-receipt` (gap 1).
+** 17 reader tests and an exhaustive 320-shape rule check, per the design
+   note.
+** *No writer.* Nothing calls the reader outside its tests.
+* *Owner rulings* of 2026-11-24 and 2026-11-25, recorded in the design note:
+** proven-ness is derived from evidence, never from location;
+** reuse the estate receipt schema;
+** receipts live in `verification/receipts/*_praxis.deed`;
+** `.arghda/` holds only a derived index;
+** binding is snapshot plus digest-twice;
+** migration reads `unknown`, then `arghda migrate`.
+
+=== 2.2 Gaps found in this audit (beyond the design note's own list)
+
+. *The reader ignores `(axioms …)`.* Severity: important.
+.. `[V]`, by a scratch probe test run against PR #67 and then deleted. A
+   current `workspace-receipt` with `:verdict proven` and `(axioms (axiom
+   :name "funext" :disposition debt))` derives `Proven, Recorded`.
+.. The `Receipt` struct has no axioms field (`src/receipt/mod.rs:83`).
+   `derive` (`:661`) never looks at axioms, and the clause is only counted
+   (`:496`).
+.. PROOF-POLICY §5 makes a kernel-checked result that rests on named axioms
+   `proven-with-postulates`, never `proven`.
+.. *Fix:* parse the axioms and their dispositions. A non-empty set caps the
+   result at `Postulated` (`proven-with-postulates`). Refuse a receipt
+   whose `:verdict` contradicts its own `(axioms …)`.
+. *The Agda invocation is weaker than the canonical one* `[V]`.
+.. arghda runs `agda -i <root> <file>` with no flags
+   (`src/prover/agda.rs:148`). It relies on the in-file pragma.
+.. The lint requires only `--safe --without-K` (`src/lint/safe_pragma.rs:29`).
+.. PROOF-POLICY §2.1 (since 2026-11-01) is `agda --safe --without-K
+   --cubical-compatible`, on the command line and recorded.
+.. So an arghda "proven" is not a §2.1 result `[A]`. The receipt's
+   `:invocation` must be what actually ran, and the flags should be passed
+   explicitly, not inferred from the pragma.
+. *The toolchain is not pinned to a §6 standard* `[V]`.
+.. `mise.toml` has `rust = "latest"` and there is no `rust-toolchain.toml`.
+.. `provision-provers.sh` installs Agda from the distro archive, not from
+   Guix or a container, and there is no §6 `deviation` record.
+.. PR #66's evidence uses Agda 2.6.3, while echo-types pins 2.7.0.1.
+.. A receipt is no better than its `:checker` pin. PWG-1 additionally
+   needs `:image` with a digest.
+. *Environment failures read as proof failures* `[V]`.
+.. The design note records the locale case.
+.. This audit found a second case: `arghda check foo.smt2` without
+   `--backend` runs Agda and reports `error`, because the backend is not
+   chosen by file extension.
+.. Both should give `unavailable`, or a distinct `environment` verdict.
+   They must never be written as a refusal receipt.
+. *The evidence label is wrong* (§1.3). `prover:` is used for verdicts the
+  prover never produced.
+. *Negative controls (§8.5.4).* The reader parses `(control …)` clauses
+  (`mod.rs:581`), but no arghda path runs a control yet.
+.. Every arghda receipt run should carry one control per backend: a file
+   the checker must refuse, such as the `error-broken` fixtures.
+.. A run whose control is accepted must write no receipt.
+. *arghda's Agda run is not the project's run* `[V]` (found while fixing
+  item 4).
+.. arghda runs `agda -i <root> <file>`. With `-i`, Agda does not read the
+   project's `.agda-lib`.
+.. A directory whose `.agda-lib` says `depend: no-such-lib` makes plain
+   `agda M.agda` stop with `Library 'no-such-lib' not found` (exit 42), but
+   `arghda check M.agda` on the same file reads `proven`.
+.. So arghda can call a file proven under an input set and library
+   resolution that the project's own CI never uses.
+.. A receipt's `:invocation` and `(inputs-manifest …)` must describe the
+   run that happened. The fix belongs to package 2: invoke Agda as the
+   project does, or record the `-i` run as a different profile.
+
+=== 2.3 What makes a receipt trustworthy here
+
+A receipt is a *claim with the data to re-check it*, not a proof
+(PROOF-POLICY §8). For arghda each of the following must hold. The table
+shows where each one stands.
+
+[cols="2,3,1,1"]
+|===
+|Property |Requirement |`main` |PR #67
+
+|Pinned checker
+|`:checker` names the tool and exact version, asserted at run time (fail on mismatch). Theory claims also record the stdlib pin. For PWG-1, `:image name@sha256:…`.
+|absent |field parsed; no writer
+
+|Safe mode
+|`:invocation` is the literal command line, with the §2.1 flags passed explicitly. Cubical only under a reviewed profile. The lint reads flags from the invocation, not only from pragmas (echidna finding).
+|weaker than §2.1 |not addressed
+
+|Postulate/axiom/sorry counts
+|`(axioms …)` with dispositions. Agda: `--safe` plus a postulate scan of the whole import cone. Lean: `#print axioms` (qualified names; the namespace defect is open). Rocq: `Print Assumptions`. Idris2: holes and `partial`. A census, never a percentage.
+|lint only |*ignored by derive* (§2.2 item 1)
+
+|Import cone
+|`(inputs-manifest …)` holds the full §8.5.1 input set: the cone plus `.agda-lib`, `libraries`, `_CoqProject`, `lakefile`, `lean-toolchain`, `lake-manifest.json`. The digest is computed as by `scripts/proof-inputs-sha256.sh` at a pinned standards commit.
+|own closure hash, config omitted |manifest rules implemented
+
+|Reproducible re-run
+|Anyone re-runs `:checker` and `:invocation` on the manifest's files and gets the same verdict. The snapshot binding (immutable staged copy, digest before and after) makes result and digest refer to the same bytes.
+|no |designed, not built
+
+|Storage and retention
+|Canonical: `verification/receipts/*_praxis.deed` in the *workspace's* repository, append-only lineage (`current` → `superseded` / `stale` / `regressed`). Superseded rows are kept. `.arghda/` holds a rebuildable index, never evidence. Workspace receipts are local until committed, and are re-verifiable after commit because the digest routes agree.
+|no |location ruled; nothing written
+|===
+
+=== 2.4 How this relates to the standards generator and to mathesis
+
+* *Standards `scripts/proof-receipt.sh`* is the estate's shared *generator
+  and gate*. It is sourced by a home repository's `grade-receipt.sh` and
+  pinned together with `deed_lint.js`, `proof-inputs-sha256.sh` and
+  `check-proof-receipt.sh` at one standards commit `[V]` (file header).
+** It targets *theory claims in CI*: committed sources, a run URL per
+   receipt, an Agda source leg, and PWG derivation.
+** arghda's need is different: local, uncommitted, per-module and
+   multi-prover. That is why gaps 1 to 4 exist.
+* *Recommended relation* `[A]`:
+** arghda *writes* receipts only in the extended profile, once standards
+   accepts it.
+** For committed workspaces, arghda *delegates* to `proof-receipt.sh
+   --record`, so there is one generator, not two.
+** arghda's Rust reader stays a *consumer*. `deed_lint.js` stays normative,
+   as the reader's own module doc says (`src/receipt/mod.rs:28`).
+** Two readers of one format will drift. A differential test is the guard:
+   run both readers on every fixture in CI, and fail if they disagree on
+   accept/refuse or on the derived result.
+* *Mathesis* already "derives status from the receipts of the home
+  repositories, and does not assert it". Its claims registry pins a
+  receipt digest and uses the canon reader to derive PWG `[V]`
+  (mathesis `README.adoc`).
+** arghda should *not* build a second grade-deriving catalogue `[A]`.
+   For theory claims, arghda's ladder can read the same receipts with the
+   same reader and should agree with mathesis by construction.
+** arghda adds what mathesis does not cover: per-module workspace lifecycle
+   and engineering §5 tokens.
+** Mathesis's census misclassifies arghda-core (§1.4).
+
+=== 2.5 Proof route that fits the trajectory
+
+* *The invariant* (design note):
+
+  `derived_proven(f) ⇒ ∃ r. current ∧ digest(inputs f) = r.digest =
+  digest(bytes_checked r) ∧ capped(r) = Proven ∧ ¬hard_block(r)`
+
+  It is *engineering* (it names arghda's functions), so PROOF-POLICY §1
+  routes it to Creusot/Pearlite and Verus, not to Agda.
+** The lemma beside it: `cap_by_lints` is a deflationary, monotone,
+   idempotent map on the finite verdict order. That is an interior
+   operator, so applying caps in any order and more than once is safe.
+** The axioms fix (§2.2 item 1) adds a conjunct: `axioms(r) = ∅`, or the
+   result is `Postulated`.
+* *Types before proofs* (cheap, elegant) `[A]`:
+** Make "an asserted grade" unrepresentable. `DerivedVerdict` and
+   `DerivedGrade` get private constructors, and the receipt reader is
+   their only producer ("parse, don't validate").
+** The ladder and `reason` accept only these types. No code path can then
+   turn a directory listing or a string into `Proven`, and the §1.3 bug
+   class becomes a compile error.
+** The Creusot/Verus proof is then only about `derive`, which is small.
+
+=== 2.6 Status of the soundness fixes (added 2026-11-30, after the audit)
+
+The hub relayed an owner ruling to fix the soundness holes ahead of the
+queue. These fixes are made on top of PR #67, with tests in
+`tests/soundness.rs`, `src/receipt/tests.rs`, `src/dispatch.rs` and
+`src/prover/agda.rs`:
+
+* `promote` runs `check` and refuses anything but `proven-eligible` (§1.3).
+* `reason --workspace` reads `proven/` as a note, never a verdict (§1.3).
+* The evidence label names the prover that ran, or says none ran (§1.3).
+* `(axioms …)` (§2.2 item 1) is read by #67 (commit `07e4bb9`, made in
+  parallel by another session). A `b` or `debt` axiom derives `unknown`,
+  because the leg does not count (§8.4). Owner rulings of 2026-12-01 add:
+** decision 8: a `c` axiom caps the §5 status token at
+   proven-with-postulates, while the leg still counts for PWG. Lean's
+   classifier now treats every axiom this way, the standard three included;
+** decision 9: `:verdict proven` beside a debt axiom does not parse.
+* The verdict `environment` (name ruled 2026-11-30) covers:
+** a file the backend does not read;
+** an Agda run that stops on an import or library before judging the proof
+   (§2.2 item 4);
+** since decision 10 (2026-12-01), a failed canary (#67, `77e5bf5`), which
+   now reads `environment` with the tool counted as present.
+
+Each ruling has a negative control that failed before its fix (commits
+`53da90f`, `a454af9`).
+
+*Not run here:* the Lean verdict matrix, because Lean is not installed here
+and the install was refused in this session.
+
+*Run by the hub session* (reported 2026-12-01; local, not CI; not re-run
+here):
+
+* Toolchain: Lean 4.13.0 (release `6d22e0e5cc5a`) from the official Linux
+  zip. Its SHA-256 `951dcf61…c839ee93` was recorded but not verified,
+  because Lean publishes no checksum.
+* Source: a fresh clone of `claude/arghda-soundness` at `20b0fe1`.
+* Command: `ARGHDA_ALLOW_MISSING=idris2,coq,isabelle,mizar cargo test
+  --test verdicts -- --ignored lean4`. Lean is not in the allow-list, so a
+  missing tool would have failed, not skipped.
+* Result: `lean4_verdicts` 1 passed, 0 failed.
+* `proven-namespaced` still reads `Proven` under decision 8, so
+  `cases l <;> decide` there uses no axiom.
+
+The risk this audit raised, that decision 8 would turn the fixture's
+expected `Proven` into `Postulated`, does not apply to it.
+
+Each integration test failed on `5c4451a` (5 of 6; the sixth is the
+positive control) and passes after the fixes. Section §2.2 items 2, 3, 5,
+6 and 7 remain open.
+
+== 3. Read-only visual ladder: design sketch
+
+=== 3.1 What it shows
+
+Three kinds of row, never mixed on one scale. The three axes of proof-craft
+§3 stay in separate columns.
+
+[cols="1,3,3"]
+|===
+|Row kind |Scale shown |Rule
+
+|Theory claim (Agda source leg)
+|PWG ladder: `ungraded` → `PWG-3` → `PWG-2i` → `PWG-2ii` → `PWG-1`, plus the `+foundation-diverse` tag
+|The grade is whatever the canon reader derives. The correspondence state (`AGDA-VERIFIED` … `RECONCILED`) is its own column. A leg that is `proven` but `BRIDGE-PENDING` is shown, but not as a rung.
+
+|Engineering claim or workspace module (Idris2 ABI, Lean or Coq module, SMT goal, Rust contract)
+|§5 tokens: `open` · `argued` · `tested-only` · `proven-with-postulates` · `proven`
+|Never placed on the PWG ladder (§8.1). Axioms are listed beside `proven-with-postulates`. `tested-only` shows its bounds.
+
+|Lifecycle (every module)
+|`inbox` · `working` · `proven/`-view · `rejected`, and receipt lineage `current` / `stale` / `superseded` / `regressed`
+|Location is shown *as location*, labelled "untrusted view". It is never the status column.
+|===
+
+* *Census header, not a percentage*, for example "PWG-3: 4 / 152 · ungraded:
+  148 / 152 · stale: 3". Every count has its denominator.
+* *Provenance on every cell:* the receipt path, `:run` or `workspace`, the
+  commit or input digest, the `:checker`, and the `:invocation`. One click
+  shows the receipt, not a summary of it.
+* *The DAG overlay* (the vision's headline view) colours nodes by the
+  derived token. `stale` and `unknown` are visibly *not green*. A
+  `blocked-by` edge shows hard blocks.
+
+=== 3.2 Data source
+
+* *Only:*
+** receipt deeds (`verification/receipts/*_praxis.deed`), parsed by the
+   pinned reader;
+** the current input digests, recomputed from the worktree or git to
+   decide `stale`;
+** `arghda dag` for edges and headlines.
+* *Never:*
+** `STATE.a2ml` `completion-percentage` (92 today, `[V]`);
+** the `proven/` directory;
+** `PROOF-STATUS` prose;
+** `events.jsonl`;
+** README claims;
+** echidna `TrustLevel`;
+** any hand-typed grade.
+* *Contract:* the core emits `ladder/0.1` JSON (`arghda ladder --json`),
+  frozen like `dag/0.1` and `reason/0.1` and announced in the Groove
+  manifest. A renderer only displays it.
+
+=== 3.3 What it must never do
+
+* write or move any file, receipt, ledger or index (no write-back in v1);
+* run a prover. It shows what was recorded and offers the re-run command
+  as text;
+* *raise* anything: show a grade or token the reader did not derive, or
+  default a missing receipt to anything above `unknown` or `ungraded`;
+* merge axes: PWG with §5 tokens, correspondence state with grade, or
+  location with status;
+* show a percentage, an average or a "confidence" score;
+* hide axioms, waived legs, `unavailable` legs or negative-control results;
+* label an evidence source wrongly (the `prover:` bug, §1.3);
+* fetch from the network. It reads local receipts and git only, and its
+  output is deterministic for a given (receipts, commit, worktree).
+
+=== 3.4 IS / IS-NOT fit
+
+No `arghda-core_chora.deed` exists. The lines below are *proposed*, taken
+from the vision's "hard boundary" and `AGENTIC.a2ml` ("arghda never proves")
+`[V]`.
+
+[cols="1,1"]
+|===
+|IS |IS-NOT
+
+|an organiser and reporter of prover verdicts |a prover, or a substitute for one
+|a deriver of status from recorded receipts |a grader, ledger or catalogue of record (that is mathesis plus the canon reader)
+|a producer of receipts *through* the estate generator, after the standards change |the owner of a receipt format
+|a read-only ladder and DAG view |an editor of status (write-back belongs to a later, separate phase)
+|===
+
+The ladder is the clearest expression of "arghda never proves". It can only
+show what a kernel and a receipt already say. It fits IS only while it
+stays read-only and derived. Any write path or hand grade moves it into
+IS-NOT.
+
+=== 3.5 Alternatives, rated
+
+Ratings: elegance and correctness first, then dependability and
+security/privacy.
+
+[cols="3,1,1,4"]
+|===
+|Option |Elegant/correct |Dependable/secure |Aspects
+
+|*A. Core emits `ladder/0.1` JSON; a later studio renders it. The interim viewer is a static HTML page generated from that JSON.* *Most elegant and correct.*
+|★★★★★ |★★★★
+|One source of truth, testable without a UI, and consistent with the core/studio split. Privacy: local files only. Accessibility: the static HTML can be screen-reader-first.
+
+|B. The ladder is a view over mathesis's claims registry (theory rows); arghda adds only workspace rows
+|★★★★ |★★★★★
+|No second PWG derivation in the estate. It depends on mathesis's cadence and only sees committed public repositories. *Beyond the repo.*
+
+|C. PanLL panel via Groove first
+|★★★ |★★★
+|Reaches the eventual home, but couples the ladder to PanLL's readiness and the studio stack (AffineScript, typed-wasm). The vision notes unenforced holes there.
+
+|D. *Out of the box:* no UI. `arghda ladder` prints a census plus a per-module table in the terminal and a deterministic text snapshot committed beside the receipts, so diffs show a grade moving in review
+|★★★★ |★★★★★
+|The smallest attack surface. Review sees regressions as text diffs. Least visual, but the "visual" part can follow from the same JSON.
+|===
+
+== 4. Ordered work packages
+
+All figures are *estimates*, in focused agent-sessions, and assume the
+toolchains can be provisioned. They are not measurements.
+
+[cols="1,4,1,2"]
+|===
+|# |Package |Estimate |Depends on
+
+|0 |*Land PR #66* (SPDX fixes `main`'s red CI; verdict matrix; lint-cap parity). Owner review only. |0.5 (review) |owner
+|1 |*Fix the defects found here, in PR #67 before it lands:* (a) `(axioms …)` parsed and capping, with a self-contradiction refusal; (b) the `prover:` evidence label split into `prover:` and `workspace-location:`; (c) environment failures → `unavailable`/`environment`; (d) backend chosen by extension or refused; (e) the Lean namespace audit. Each with a known-answer and a negative test. |1.5–2.5 |0
+|2 |*Pin the toolchain.* Add `rust-toolchain.toml`. Assert the prover version in `check` (fail on mismatch). Give the Agda backend an explicit §2.1 command line, recorded as `:invocation`. Add a §6 deviation record or a Guix manifest. |1–2 |0
+|3 |*File the upstream standards proposal* (gaps 1 to 4) with PR #67 as the evidence consumer, plus positive and negative `deed_lint.js` fixtures. |1 (plus upstream review time) |1
+|4 |*Differential reader test:* the Rust reader against the pinned `deed_lint.js` on every fixture, in CI. |0.5–1 |3
+|5 |*The writer:* snapshot binding, digest-twice guard, negative control per run, `promote` gated on `check`, `workspace_verdicts` reading receipts, `arghda migrate`; delegate to `proof-receipt.sh --record` for committed workspaces. |3–5 |3 accepted upstream
+|6 |*Typed derivation and proof:* private-constructor `DerivedVerdict`, then a Creusot (Pearlite) contract and a Verus proof of the invariant plus the interior-operator lemma. Recorded in a new `docs/status/PROOF-STATUS.adoc`. |2–4 (Creusot setup risk) |5
+|7 |*`ladder/0.1` JSON plus Option A's static viewer* (or Option D first), with snapshot tests: an ill-typed promoted file shows `unknown`; a stale receipt is not green; no percentage appears in the output. |2–3 |5 (can start on fixtures after 1)
+|8 |*Repo hygiene:* migrate `.machine_readable/6a2/*.a2ml` to `arghda-core_chora.deed` with IS / IS-NOT; replace the boilerplate `ARCHITECTURE.adoc`; retire `completion-percentage`. |1–2 |independent
+|===
+
+*Experiment before the large step* (before package 5): run the PR #67
+reader plus a prototype writer on echo-types' 152 modules and echidna's 122
+files. Measure:
+
+* receipt write time per module;
+* disagreement between the receipt-derived status and each repository's
+  `PROOF-STATUS`;
+* false `unavailable` versus `rejected`.
+
+The design note already has the baseline numbers. Re-measure with packages
+1 and 2 applied.
+
+== 5. Owner decisions
+
+. Ladder renderer: Option A, B, C or D (§3.5). The audit recommends A, with
+  D as its first slice.
+. Agda pin for arghda receipts: 2.6.3 (distro), 2.7.0.1 (echo-types CI), or
+  a Guix-pinned version. The §6 deviation record follows from the choice.
+. Should `check` pass §2.1 flags on the command line, overriding the file's
+  pragma, or refuse files whose pragma is weaker? The audit recommends
+  passing them and recording them.
+. Verdict name for environment failures: reuse `unavailable`, or add
+  `environment`.
+. Whether arghda-core gets a chora deed now (package 8), or that waits for
+  the implementation window.
+. Whether the verdict-matrix tests run in CI with provisioned provers
+  (cost), or stay manual (`just verdicts`).
+
+== 6. Beyond this repository (keep on the cross-repo list)
+
+* *metadatastician/standards:* the gap 1 to 4 proposal, not yet filed. Also
+  a `deed_lint.js` that is runnable in a sandboxed reader context, so
+  consumer repositories can run the differential test.
+* *hyperpolymath/mathesis:* census row 43 classes arghda-core as `theory`
+  although every prover file is a fixture. Add a "fixture-only / tooling"
+  class.
+* *echo-types:* the dated `EchoFidelity` claim without a receipt
+  (standards#1706, closed). 10 orphans are named in docs but reached by no
+  root.
+* *echidna:* the Coq `examples/simple_proof.v` failure under 8.18.0. CI
+  prints `coqc --version` but pins nothing.
+* *arghda-studio / PanLL:* the renderer location decision (§5 item 1).
+* *Cloud environment:* a setup script to provision Agda (pinned), Z3, cvc5,
+  Idris2 and Lean, so agent sessions can run `just verdicts` without
+  ad-hoc installs.

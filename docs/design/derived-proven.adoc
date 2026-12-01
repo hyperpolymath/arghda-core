@@ -18,6 +18,14 @@ Two things break that today:
 . `reason::workspace_verdicts` gives `Verdict::Proven` to any file whose
   basename is in `proven/`. Location is treated as evidence.
 
+Fixed 2026-11-30 (audit `docs/recon/ARGHDA-AUDIT-2026-11-30.adoc`, tests in
+`tests/soundness.rs`): `promote` now runs `check` and refuses anything but
+`proven-eligible`, and `reason::workspace_notes` replaces
+`workspace_verdicts`, so a file in `proven/` reads `unknown` with a note
+unless a prover ran in the same invocation. Receipts are still the
+intended source of proven-ness; this only closes the two holes until the
+writer lands.
+
 Reproduced on 2026-11-24 (agda 2.6.3). A lint-clean module that does not
 typecheck (`x : N; x = Set`) is promoted. `arghda check` on it says
 `rejected`, and `arghda reason proven --workspace ws` reports it, and
