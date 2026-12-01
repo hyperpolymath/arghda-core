@@ -64,7 +64,9 @@ impl Dispatch {
     /// identical regardless of route.
     pub fn run(&self, backend: &dyn Backend, file: &Path, include_root: &Path) -> Result<Outcome> {
         match self {
-            Dispatch::Local => backend.check_file(file, include_root),
+            // An error is checked against the backend's canary, so a broken
+            // environment does not read as a failed proof.
+            Dispatch::Local => crate::prover::check_with_canary(backend, file, include_root),
             Dispatch::Echidna { base_url } => Ok(echidna_stub(backend.kind(), base_url)),
         }
     }

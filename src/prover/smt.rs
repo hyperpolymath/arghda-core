@@ -64,6 +64,10 @@ impl Smt {
 }
 
 impl Backend for Smt {
+    fn canary(&self) -> Option<super::Canary> {
+        Some(super::Canary::SMT)
+    }
+
     fn name(&self) -> &'static str {
         self.name
     }
