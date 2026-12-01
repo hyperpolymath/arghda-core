@@ -11,10 +11,13 @@
 //! * exit 0, output mentions `sorry` → [`Verdict::Admitted`] (a hole rode
 //!   along on a green elaboration).
 //! * exit 0, clean → run the **`#print axioms` audit** and promote honestly:
-//!   `Proven` if every declaration depends only on the standard axioms
-//!   (`propext`, `Classical.choice`, `Quot.sound`); `Postulated` if a
-//!   non-standard axiom sneaks in (e.g. the one `native_decide` introduces —
-//!   which a bare elaboration would NOT reveal); `Admitted` on `sorryAx`. If
+//!   `Proven` only if no declaration depends on any axiom; `Postulated`
+//!   (proven-with-postulates, PROOF-POLICY §5) if any does, the standard
+//!   three (`propext`, `Classical.choice`, `Quot.sound`) included (owner
+//!   ruling 2026-12-01), and so also when a non-standard one sneaks in (e.g.
+//!   `native_decide`'s, which a bare elaboration would NOT reveal);
+//!   `Admitted` on `sorryAx`. Whether a standard axiom stops a PWG leg
+//!   counting is a separate axis (§8.4), decided on the receipt. If
 //!   the audit can't run (no declarations, `lean` absent, or the file imports
 //!   modules the bare temp-dir copy can't resolve), it stays `Verdict::Unknown`.
 //!
@@ -48,11 +51,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 use walkdir::WalkDir;
-
-/// Lean's standard, trusted axioms — a proof depending only on these is
-/// sound (this is the mathlib convention). Anything else (sorryAx, or the
-/// axioms `native_decide` introduces) is not.
-const STANDARD_AXIOMS: &[&str] = &["propext", "Classical.choice", "Quot.sound"];
 
 const TAIL_LINES: usize = 40;
 
@@ -94,9 +92,9 @@ impl Backend for Lean {
                 combined.push_str(&String::from_utf8_lossy(&out.stderr));
                 let mut verdict = lean_verdict(&combined, out.status.success());
                 // A clean elaboration is only `Unknown` on its own — run the
-                // `#print axioms` audit to promote it honestly: Proven if every
-                // declaration depends only on the standard axioms, Postulated
-                // if a non-standard axiom (e.g. `native_decide`'s) sneaks in,
+                // `#print axioms` audit to promote it honestly: Proven if no
+                // declaration depends on any axiom, Postulated if any does
+                // (the standard three included, ruling 2026-12-01),
                 // Admitted on sorryAx. If the audit can't run (unbuilt imports,
                 // no declarations, tool absent) it stays `Unknown`.
                 //
@@ -270,10 +268,10 @@ fn decl_names(src: &str) -> Vec<String> {
 }
 
 /// Classify the combined output of a batch of `#print axioms` commands:
-/// any `sorryAx` ⇒ Admitted; else any non-standard axiom ⇒ Postulated; else
-/// (all clean or standard-only) ⇒ Proven.
+/// any `sorryAx` ⇒ Admitted; else any axiom at all, the standard three
+/// included ⇒ Postulated (proven-with-postulates, §5); else ⇒ Proven.
 fn classify_axioms(output: &str) -> Verdict {
-    let mut saw_nonstandard = false;
+    let mut saw_axiom = false;
     for line in output.lines() {
         let Some(open) = line.find("depends on axioms: [") else {
             continue; // "does not depend on any axioms" ⇒ clean, skip
@@ -285,12 +283,12 @@ fn classify_axioms(output: &str) -> Verdict {
             if ax == "sorryAx" {
                 return Verdict::Admitted;
             }
-            if !ax.is_empty() && !STANDARD_AXIOMS.contains(&ax) {
-                saw_nonstandard = true;
+            if !ax.is_empty() {
+                saw_axiom = true;
             }
         }
     }
-    if saw_nonstandard {
+    if saw_axiom {
         Verdict::Postulated
     } else {
         Verdict::Proven
@@ -601,7 +599,17 @@ mod tests {
             format!("info: {n} count 2"),
         ]
         .join("\n");
-        assert_eq!(classify_oracle(&ok, n), Ok(Verdict::Proven));
+        // Standard axioms only: proven-with-postulates (ruling 2026-12-01;
+        // this expectation was `Proven` before it).
+        assert_eq!(classify_oracle(&ok, n), Ok(Verdict::Postulated));
+        // No axioms at all: Proven.
+        let clean = [
+            line("A.t", ""),
+            line("A.u", ""),
+            format!("info: {n} count 2"),
+        ]
+        .join("\n");
+        assert_eq!(classify_oracle(&clean, n), Ok(Verdict::Proven));
 
         // The file's own output cannot pass for an audit line: without the
         // nonce, a spoofed "clean" line is ignored and the real one stands.
@@ -643,6 +651,21 @@ example : True := trivial\n\
     }
 
     #[test]
+    fn a_standard_axiom_caps_the_status_token_at_postulated() {
+        // Owner ruling 2026-12-01 (audit decision 8): a proof resting on any
+        // named axiom, the standard three included, is proven-with-postulates
+        // under PROOF-POLICY §5. Whether the leg counts toward a PWG grade
+        // (§8.4) is a separate axis, recorded on the receipt.
+        for ax in ["propext", "Classical.choice", "Quot.sound"] {
+            assert_eq!(
+                classify_axioms(&format!("'c' depends on axioms: [{ax}]")),
+                Verdict::Postulated,
+                "{ax}"
+            );
+        }
+    }
+
+    #[test]
     fn classify_axioms_maps_the_ground_truthed_output() {
         // The three shapes ground-truthed against Lean 4.13.0.
         assert_eq!(
@@ -651,7 +674,8 @@ example : True := trivial\n\
         );
         assert_eq!(
             classify_axioms("'c' depends on axioms: [propext, Classical.choice, Quot.sound]"),
-            Verdict::Proven,
+            Verdict::Postulated,
+            "standard axioms: proven-with-postulates (ruling 2026-12-01)",
         );
         assert_eq!(
             classify_axioms("'g' depends on axioms: [sorryAx]"),

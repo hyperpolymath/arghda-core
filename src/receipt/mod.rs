@@ -547,6 +547,16 @@ fn read_receipt(sx: &Sx, profile: Profile, prover: &str, home: Option<&str>) -> 
         bail!("a receipt has more than one (lint …)");
     }
     let lint = lints.first().map(|l| read_lint(l)).transpose()?;
+    // PROOF-POLICY §5: a result resting on a named axiom is at best
+    // proven-with-postulates, and §8.4: a `debt` axiom stops the leg
+    // counting. A receipt that records `:verdict proven` beside a debt axiom
+    // contradicts itself, so it does not parse (owner ruling 2026-12-01).
+    if verdict == Some(Verdict::Proven) && axioms.iter().flatten().any(|(_, d)| d == "debt") {
+        bail!(
+            "a receipt records :verdict proven but lists a debt axiom; a result \
+             resting on an axiom is never proven (PROOF-POLICY §5)"
+        );
+    }
     Ok(Receipt {
         run,
         commit,
@@ -926,7 +936,15 @@ impl ReceiptDeed {
         let Some(lint) = &r.lint else {
             return Derivation::unknown(Why::NoLintEvidence);
         };
-        let capped = cap_by_lints(verdict, lint.findings.iter().map(|f| f.rule.as_str()));
+        let mut capped = cap_by_lints(verdict, lint.findings.iter().map(|f| f.rule.as_str()));
+        // Every remaining axiom has disposition `c` (the others returned
+        // above). The leg counts (§8.4), which is the PWG axis; but the
+        // result rests on the axiom, so the §5 status token is
+        // proven-with-postulates, not proven. Two axes, kept apart (owner
+        // ruling 2026-12-01).
+        if capped == Verdict::Proven && r.axioms.iter().flatten().next().is_some() {
+            capped = Verdict::Postulated;
+        }
         let blocks: Vec<String> = lint
             .findings
             .iter()
