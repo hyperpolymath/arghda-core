@@ -80,7 +80,8 @@ impl Backend for Isabelle {
         None
     }
 
-    fn check_file(&self, file: &Path, include_root: &Path) -> Result<Outcome> {
+    fn check_file(&self, src: &crate::prover::ProofSource, include_root: &Path) -> Result<Outcome> {
+        let file = src.path();
         let stem = file
             .file_stem()
             .and_then(|s| s.to_str())
@@ -463,7 +464,8 @@ mod tests {
             "theory T imports Main begin\nlemma l: \"True\" by simp\nend\n",
         )
         .unwrap();
-        let out = Isabelle.check_file(&f, tmp.path()).unwrap();
+        let src = crate::prover::ProofSource::new(&Isabelle, &f).unwrap();
+        let out = Isabelle.check_file(&src, tmp.path()).unwrap();
         if out.available {
             assert!(matches!(
                 out.verdict,

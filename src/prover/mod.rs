@@ -242,10 +242,10 @@ pub trait Backend: Send + Sync {
         None
     }
 
-    /// Run the tool on `file` and return its *actual* verdict. Must degrade
+    /// Run the tool on `src` and return its *actual* verdict. Must degrade
     /// to [`Outcome::unavailable`] when the tool is absent rather than
     /// erroring, so the rest of the engine still works tool-less.
-    fn check_file(&self, file: &Path, include_root: &Path) -> Result<Outcome>;
+    fn check_file(&self, src: &ProofSource, include_root: &Path) -> Result<Outcome>;
 
     /// Dotted module name for `file` under `include_root`
     /// (`Ordinal/Closure.agda` → `Ordinal.Closure`). `None` if unresolvable.
@@ -290,22 +290,113 @@ pub fn default_backend() -> Box<dyn Backend> {
     Box::new(Agda)
 }
 
-/// Whether `path` is a proof source for `backend`: it carries one of the
-/// backend's extensions and is not one of its build-configuration files.
-/// The one place module enumeration decides what counts as a module.
-pub fn is_proof_source(backend: &dyn Backend, path: &std::path::Path) -> bool {
-    let has_ext = path
-        .extension()
-        .and_then(std::ffi::OsStr::to_str)
-        .is_some_and(|e| backend.extensions().contains(&e));
-    has_ext && !is_build_config(backend, path)
+/// A file that a backend may run its tool on: it carries one of the
+/// backend's [`extensions`](Backend::extensions) and is not one of its
+/// [`build_config_files`](Backend::build_config_files).
+///
+/// [`ProofSource::new`] is the only constructor, and
+/// [`Backend::check_file`] and [`check_with_canary`] take a `ProofSource`
+/// rather than a path. So no route can run a prover on a build file such as
+/// Lean's `lakefile.lean`, or on a file the backend does not read, without
+/// first being refused here. The value also records which backend
+/// classified it, and [`check_with_canary`] refuses one classified for a
+/// different backend.
+///
+/// ```
+/// use arghda_core::prover::{Backend, Lean, NotProofSource, ProofSource};
+/// use std::path::Path;
+///
+/// let src = ProofSource::new(&Lean, Path::new("Demo.lean")).unwrap();
+/// assert_eq!(src.backend(), "lean4");
+/// let _outcome = Lean.check_file(&src, Path::new("."));
+/// assert_eq!(
+///     ProofSource::new(&Lean, Path::new("lakefile.lean")),
+///     Err(NotProofSource::BuildConfig)
+/// );
+/// ```
+///
+/// That example also keeps the two `compile_fail` examples below honest: if
+/// these paths stopped resolving, it would fail, so they cannot pass for the
+/// wrong reason.
+///
+/// The fields are private, so code outside this module cannot forge one:
+///
+/// ```compile_fail
+/// use arghda_core::prover::ProofSource;
+/// let forged = ProofSource { path: "lakefile.lean".into(), backend: "lean4" };
+/// ```
+///
+/// and a bare path no longer type-checks where a tool would run:
+///
+/// ```compile_fail
+/// use arghda_core::prover::{Backend, Lean};
+/// use std::path::Path;
+/// let _ = Lean.check_file(Path::new("lakefile.lean"), Path::new("."));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProofSource {
+    path: PathBuf,
+    backend: &'static str,
 }
 
-/// Whether `path` names one of `backend`'s build-configuration files
-/// ([`Backend::build_config_files`]). Enumeration skips these through
-/// [`is_proof_source`]; a direct `check` or `promote` refuses them.
-pub fn is_build_config(backend: &dyn Backend, path: &std::path::Path) -> bool {
-    path.file_name()
-        .and_then(std::ffi::OsStr::to_str)
-        .is_some_and(|n| backend.build_config_files().contains(&n))
+/// Why a path is not a [`ProofSource`] for a backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotProofSource {
+    /// The extension is not one the backend reads, including a missing
+    /// extension and literate variants it does not declare (`.lagda.md`).
+    WrongExtension,
+    /// A build-configuration file ([`Backend::build_config_files`]).
+    BuildConfig,
+}
+
+impl ProofSource {
+    /// Classify `path` for `backend`. The only way to obtain a `ProofSource`.
+    pub fn new(backend: &dyn Backend, path: &Path) -> Result<Self, NotProofSource> {
+        let has_ext = path
+            .extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|e| backend.extensions().contains(&e));
+        if !has_ext {
+            return Err(NotProofSource::WrongExtension);
+        }
+        let is_config = path
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|n| backend.build_config_files().contains(&n));
+        if is_config {
+            return Err(NotProofSource::BuildConfig);
+        }
+        Ok(Self {
+            path: path.to_path_buf(),
+            backend: backend.name(),
+        })
+    }
+
+    /// The file.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The [`Backend::name`] it was classified for.
+    pub fn backend(&self) -> &'static str {
+        self.backend
+    }
+}
+
+impl NotProofSource {
+    /// The refusal for a build-configuration file, shared by every entry
+    /// point that refuses one (`check`, `promote`, [`crate::Dispatch::run`]).
+    pub fn build_config_refusal(backend: &dyn Backend, path: &Path) -> anyhow::Error {
+        anyhow::anyhow!(
+            "{} is {} build configuration, not a proof module; check the modules it builds instead",
+            path.display(),
+            backend.name()
+        )
+    }
+}
+
+/// Whether `path` is a proof source for `backend`; see [`ProofSource::new`].
+/// Module enumeration (the import graph, `scan`) filters with this.
+pub fn is_proof_source(backend: &dyn Backend, path: &Path) -> bool {
+    ProofSource::new(backend, path).is_ok()
 }

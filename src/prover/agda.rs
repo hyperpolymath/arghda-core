@@ -62,7 +62,8 @@ impl Backend for Agda {
 
     /// Typecheck `file` with `include_root` on the search path
     /// (`agda -i <include_root> <file>`).
-    fn check_file(&self, file: &Path, include_root: &Path) -> Result<Outcome> {
+    fn check_file(&self, src: &crate::prover::ProofSource, include_root: &Path) -> Result<Outcome> {
+        let file = src.path();
         invoke_agda(file, include_root, false)
     }
 
@@ -114,7 +115,8 @@ impl Backend for AgdaCubical {
 
     /// Typecheck with `--cubical` forced on the command line
     /// (`agda --cubical -i <include_root> <file>`).
-    fn check_file(&self, file: &Path, include_root: &Path) -> Result<Outcome> {
+    fn check_file(&self, src: &crate::prover::ProofSource, include_root: &Path) -> Result<Outcome> {
+        let file = src.path();
         invoke_agda(file, include_root, true)
     }
 
@@ -286,7 +288,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let f = tmp.path().join("X.agda");
         std::fs::write(&f, "module X where\n").unwrap();
-        let out = Agda.check_file(&f, tmp.path()).unwrap();
+        let src = crate::prover::ProofSource::new(&Agda, &f).unwrap();
+        let out = Agda.check_file(&src, tmp.path()).unwrap();
         if out.available {
             assert!(matches!(out.verdict, Verdict::Proven | Verdict::Error));
             assert_eq!(out.ok, out.verdict == Verdict::Proven);
