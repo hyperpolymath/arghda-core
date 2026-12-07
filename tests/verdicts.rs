@@ -27,6 +27,7 @@
 //! build products beside the source (Agda's `.agdai`) never touch the tree.
 
 use arghda_core::lint::LintContext;
+use arghda_core::prover::ProofSource;
 use arghda_core::{
     check_with_canary, run_lints, Agda, AgdaCubical, Backend, Coq, Idris2, Isabelle, Lean, Mizar,
     RuleConfig, Smt, Verdict,
@@ -71,7 +72,8 @@ fn check_case(backend: &dyn Backend, case: &str, expected: Verdict) -> bool {
     let name = backend.name();
     let tmp = tempfile::tempdir().unwrap();
     let file = stage(&case_dir(name, case), tmp.path());
-    let out = backend.check_file(&file, tmp.path()).unwrap();
+    let src = ProofSource::new(backend, &file).unwrap();
+    let out = backend.check_file(&src, tmp.path()).unwrap();
     if out.verdict == Verdict::Unavailable {
         assert!(
             allowed_missing(name),
@@ -285,7 +287,8 @@ fn canary_keeps_a_real_error(backend: &dyn Backend, fixture_backend: &str) {
     assert!(backend.canary().is_some(), "{name}: no canary");
     let tmp = tempfile::tempdir().unwrap();
     let file = stage(&case_dir(fixture_backend, "error-broken"), tmp.path());
-    if backend.check_file(&file, tmp.path()).unwrap().verdict == Verdict::Unavailable {
+    let src = ProofSource::new(backend, &file).unwrap();
+    if backend.check_file(&src, tmp.path()).unwrap().verdict == Verdict::Unavailable {
         assert!(
             allowed_missing(name),
             "{name}: tool unavailable (install it, or name `{name}` in ARGHDA_ALLOW_MISSING)"
@@ -293,7 +296,7 @@ fn canary_keeps_a_real_error(backend: &dyn Backend, fixture_backend: &str) {
         eprintln!("SKIP (tool unavailable): {name}/canary");
         return;
     }
-    let out = check_with_canary(backend, &file, tmp.path()).unwrap();
+    let out = check_with_canary(backend, &src, tmp.path()).unwrap();
     assert_eq!(
         out.verdict,
         Verdict::Error,

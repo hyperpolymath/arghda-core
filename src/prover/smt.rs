@@ -80,7 +80,12 @@ impl Backend for Smt {
         &["smt2"]
     }
 
-    fn check_file(&self, file: &Path, _include_root: &Path) -> Result<Outcome> {
+    fn check_file(
+        &self,
+        src: &crate::prover::ProofSource,
+        _include_root: &Path,
+    ) -> Result<Outcome> {
+        let file = src.path();
         // Solvers read the query file directly; no include-root search path.
         let output = Command::new(self.cmd).arg(file).output();
         match output {
@@ -231,7 +236,9 @@ mod tests {
             "(declare-const x Int)\n(assert (and (> x 2) (< x 1)))\n(check-sat)\n",
         )
         .unwrap();
-        let out = Smt::z3().check_file(&f, tmp.path()).unwrap();
+        let z3 = Smt::z3();
+        let src = crate::prover::ProofSource::new(&z3, &f).unwrap();
+        let out = z3.check_file(&src, tmp.path()).unwrap();
         assert_eq!(out.kind, BackendKind::Solver);
         if out.available {
             // If z3 is present this query is unsat ⇒ Proven; either way the

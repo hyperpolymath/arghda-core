@@ -84,7 +84,8 @@ impl Backend for Coq {
         Some("Print Assumptions")
     }
 
-    fn check_file(&self, file: &Path, include_root: &Path) -> Result<Outcome> {
+    fn check_file(&self, src: &crate::prover::ProofSource, include_root: &Path) -> Result<Outcome> {
+        let file = src.path();
         // Stage the target and its in-tree `Require` dependencies into a temp
         // build tree, compile the deps in topological order (deps before
         // dependents) so each `Require`d sibling has its `.vo`, then check the
@@ -633,7 +634,8 @@ End OrderedField.\n";
         let tmp = tempfile::tempdir().unwrap();
         let f = tmp.path().join("T.v");
         std::fs::write(&f, "Theorem t : True.\nProof.\nexact I.\nQed.\n").unwrap();
-        let out = Coq.check_file(&f, tmp.path()).unwrap();
+        let src = crate::prover::ProofSource::new(&Coq, &f).unwrap();
+        let out = Coq.check_file(&src, tmp.path()).unwrap();
         if out.available {
             assert!(matches!(
                 out.verdict,

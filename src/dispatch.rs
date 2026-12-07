@@ -25,7 +25,7 @@
 //! is chosen, with the `Outcome` contract preserved, so adding the real client
 //! later touches only [`Dispatch::run`] — no backend or caller changes.
 
-use crate::prover::{Backend, BackendKind, Outcome, Verdict};
+use crate::prover::{Backend, BackendKind, NotProofSource, Outcome, ProofSource, Verdict};
 use anyhow::{bail, Result};
 use std::path::Path;
 
@@ -60,42 +60,43 @@ impl Dispatch {
         bail!("unknown --dispatch `{s}` (known: local, echidna, echidna=<url>)")
     }
 
-    /// Run `backend`'s check via the chosen route. The `Outcome` contract is
-    /// identical regardless of route.
+    /// Run `backend`'s check on `file` via the chosen route. The `Outcome`
+    /// contract is identical regardless of route.
+    ///
+    /// This is where a path becomes a [`ProofSource`], the only thing a tool
+    /// runs on. A file the backend does not read gets an
+    /// [`Outcome::environment`] verdict instead of a tool run. A
+    /// build-configuration file is refused with an error: it is not a proof
+    /// in any environment.
     pub fn run(&self, backend: &dyn Backend, file: &Path, include_root: &Path) -> Result<Outcome> {
-        match self {
-            Dispatch::Local => {
-                // A file the backend does not read is never judged by it:
-                // say so, instead of letting the tool fail on it and
-                // reporting that as a proof failure (audit 2026-11-30).
-                if !backend_reads(backend, file) {
-                    return Ok(Outcome::environment(
-                        backend.kind(),
-                        format!(
-                            "backend `{}` does not read `{}` (it reads: {}); choose the \
-                             backend with --backend",
-                            backend.name(),
-                            file.display(),
-                            backend.extensions().join(", ")
-                        ),
-                    ));
-                }
-                // An error is then checked against the backend's canary, so a
-                // broken environment does not read as a failed proof.
-                crate::prover::check_with_canary(backend, file, include_root)
+        let src = match ProofSource::new(backend, file) {
+            Ok(src) => src,
+            // A file the backend does not read is never judged by it: say
+            // so, instead of letting the tool fail on it and reporting that
+            // as a proof failure (audit 2026-11-30).
+            Err(NotProofSource::WrongExtension) => {
+                return Ok(Outcome::environment(
+                    backend.kind(),
+                    format!(
+                        "backend `{}` does not read `{}` (it reads: {}); choose the \
+                         backend with --backend",
+                        backend.name(),
+                        file.display(),
+                        backend.extensions().join(", ")
+                    ),
+                ))
             }
+            Err(NotProofSource::BuildConfig) => {
+                return Err(NotProofSource::build_config_refusal(backend, file))
+            }
+        };
+        match self {
+            // An error is checked against the backend's canary, so a broken
+            // environment does not read as a failed proof.
+            Dispatch::Local => crate::prover::check_with_canary(backend, &src, include_root),
             Dispatch::Echidna { base_url } => Ok(echidna_stub(backend.kind(), base_url)),
         }
     }
-}
-
-/// Whether `file`'s extension is one the backend reads. Fails closed: a file
-/// with no extension, or a literate variant the backend does not declare
-/// (`.lagda.md`), is not read.
-fn backend_reads(backend: &dyn Backend, file: &Path) -> bool {
-    file.extension()
-        .and_then(std::ffi::OsStr::to_str)
-        .is_some_and(|e| backend.extensions().contains(&e))
 }
 
 /// The honest Echidna stub: the seam is wired and returns the standard
@@ -118,7 +119,7 @@ fn echidna_stub(kind: BackendKind, base_url: &str) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::prover::{Agda, Smt};
+    use crate::prover::{Agda, Lean, Smt};
 
     #[test]
     fn a_file_the_backend_does_not_read_is_never_run() {
@@ -129,9 +130,33 @@ mod tests {
             .unwrap();
         assert_eq!(out.verdict, Verdict::Environment);
         assert!(out.output_tail.contains("--backend"), "{}", out.output_tail);
-        assert!(backend_reads(&Agda, Path::new("M.agda")));
-        assert!(!backend_reads(&Agda, Path::new("M")));
-        assert!(!backend_reads(&Agda, Path::new("M.lagda.md")));
+        assert!(ProofSource::new(&Agda, Path::new("M.agda")).is_ok());
+        for p in ["M", "M.lagda.md", "goal.smt2"] {
+            assert_eq!(
+                ProofSource::new(&Agda, Path::new(p)),
+                Err(NotProofSource::WrongExtension),
+                "{p}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_build_config_file_is_refused_on_every_route() {
+        // Lean's lakefile is not a proof in any environment: an error, not
+        // an environment verdict, and on every route.
+        for route in [Dispatch::Local, Dispatch::parse("echidna").unwrap()] {
+            let err = route
+                .run(&Lean, Path::new("lakefile.lean"), Path::new("."))
+                .unwrap_err();
+            assert!(
+                format!("{err}").contains("build configuration, not a proof module"),
+                "{err}"
+            );
+        }
+        assert_eq!(
+            ProofSource::new(&Lean, Path::new("sub/lakefile.lean")),
+            Err(NotProofSource::BuildConfig)
+        );
     }
 
     #[test]
@@ -173,7 +198,9 @@ mod tests {
         let f = tmp.path().join("X.agda");
         std::fs::write(&f, "module X where\n").unwrap();
         let via_dispatch = d.run(&Agda, &f, tmp.path()).unwrap();
-        let direct = Agda.check_file(&f, tmp.path()).unwrap();
+        let direct = Agda
+            .check_file(&ProofSource::new(&Agda, &f).unwrap(), tmp.path())
+            .unwrap();
         assert_eq!(via_dispatch.available, direct.available);
         assert_eq!(via_dispatch.verdict, direct.verdict);
     }

@@ -85,7 +85,8 @@ impl Backend for Lean {
         Some("#print axioms")
     }
 
-    fn check_file(&self, file: &Path, include_root: &Path) -> Result<Outcome> {
+    fn check_file(&self, src: &crate::prover::ProofSource, include_root: &Path) -> Result<Outcome> {
+        let file = src.path();
         // Under a lake project, run via `lake env lean` so project-local
         // imports resolve; otherwise bare `lean`.
         let lake = lake_root(file, include_root);
@@ -732,7 +733,8 @@ example : True := trivial\n\
         let tmp = tempfile::tempdir().unwrap();
         let f = tmp.path().join("T.lean");
         std::fs::write(&f, "theorem t : 1 = 1 := rfl\n").unwrap();
-        let out = Lean.check_file(&f, tmp.path()).unwrap();
+        let src = crate::prover::ProofSource::new(&Lean, &f).unwrap();
+        let out = Lean.check_file(&src, tmp.path()).unwrap();
         if out.available {
             // Honest verdict invariant: never fabricated. With the axioms
             // audit a clean `rfl` proof is promoted to Proven; `ok` iff
