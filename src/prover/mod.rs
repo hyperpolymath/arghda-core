@@ -230,6 +230,13 @@ pub trait Backend: Send + Sync {
     /// (`["agda"]`, `["smt2"]`).
     fn extensions(&self) -> &'static [&'static str];
 
+    /// File names that carry one of [`Backend::extensions`] but are build
+    /// configuration, not proof modules (Lean's `lakefile.lean`). Never
+    /// enumerated as modules, linted or checked. Default: none.
+    fn build_config_files(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// The tool's safe/total mode flag, if any (for `doctor` / display).
     fn safe_mode(&self) -> Option<&'static str> {
         None
@@ -281,4 +288,19 @@ pub trait Backend: Send + Sync {
 /// The default backend when none is selected: Agda, the v0.1 language.
 pub fn default_backend() -> Box<dyn Backend> {
     Box::new(Agda)
+}
+
+/// Whether `path` is a proof source for `backend`: it carries one of the
+/// backend's extensions and is not one of its build-configuration files.
+/// The one place module enumeration decides what counts as a module.
+pub fn is_proof_source(backend: &dyn Backend, path: &std::path::Path) -> bool {
+    let has_ext = path
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|e| backend.extensions().contains(&e));
+    let is_config = path
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|n| backend.build_config_files().contains(&n));
+    has_ext && !is_config
 }

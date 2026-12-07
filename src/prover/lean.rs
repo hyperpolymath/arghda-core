@@ -75,6 +75,10 @@ impl Backend for Lean {
         &["lean"]
     }
 
+    fn build_config_files(&self) -> &'static [&'static str] {
+        &["lakefile.lean"]
+    }
+
     fn safe_mode(&self) -> Option<&'static str> {
         // Soundness is established per-declaration via `#print axioms`, not a
         // global flag.
@@ -741,5 +745,22 @@ example : True := trivial\n\
         } else {
             assert_eq!(out.verdict, Verdict::Unavailable);
         }
+    }
+}
+
+#[cfg(test)]
+mod build_config_tests {
+    use super::*;
+    use crate::prover::is_proof_source;
+    use std::path::Path;
+
+    #[test]
+    fn lakefile_is_build_config_not_a_proof_source() {
+        assert!(is_proof_source(&Lean, Path::new("src/Demo.lean")));
+        assert!(!is_proof_source(&Lean, Path::new("lakefile.lean")));
+        assert!(!is_proof_source(&Lean, Path::new("sub/lakefile.lean")));
+        // A module that merely contains the word is still a module.
+        assert!(is_proof_source(&Lean, Path::new("Lakefile/Util.lean")));
+        assert!(!is_proof_source(&Lean, Path::new("lakefile.toml")));
     }
 }
