@@ -56,3 +56,25 @@ fn lean_reason_graph_wires_the_main_cone() {
     assert!(wired("Main"));
     assert!(wired("Util"));
 }
+
+/// A Lake project's `lakefile.lean` is build configuration, not a proof
+/// module: it must never become a DAG node, be linted, or be checked as a
+/// proof (handover item (a), 2026-12-01).
+#[test]
+fn lakefile_is_not_a_proof_module() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lean-lake");
+    let doc = build_dag(
+        &root,
+        &[root.join("Demo.lean")],
+        &no_rules(),
+        DEFAULT_HEADLINE_PATTERN,
+        &Lean,
+    )
+    .unwrap();
+    let ids: Vec<&str> = doc.nodes.iter().map(|n| n.id.as_str()).collect();
+    assert!(ids.contains(&"Demo"), "{ids:?}");
+    assert!(
+        !ids.iter().any(|id| id.eq_ignore_ascii_case("lakefile")),
+        "lakefile.lean became a module: {ids:?}"
+    );
+}

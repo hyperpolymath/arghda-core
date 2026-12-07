@@ -185,7 +185,6 @@ pub struct ImportGraph {
 /// diffing and tests. A solver backend with no import notion yields an
 /// edge-free set of isolated nodes, which is valid.
 pub fn build(include_root: &Path, backend: &dyn Backend) -> Result<ImportGraph> {
-    let exts = backend.extensions();
     // module id -> relative file path, for every in-tree module.
     let mut by_id: BTreeMap<String, PathBuf> = BTreeMap::new();
     for entry in WalkDir::new(include_root)
@@ -193,11 +192,7 @@ pub fn build(include_root: &Path, backend: &dyn Backend) -> Result<ImportGraph> 
         .filter_map(|e| e.ok())
     {
         let path = entry.path();
-        let is_source = path
-            .extension()
-            .and_then(|s| s.to_str())
-            .is_some_and(|e| exts.contains(&e));
-        if !is_source {
+        if !crate::prover::is_proof_source(backend, path) {
             continue;
         }
         if let Some(id) = backend.module_name_of(path, include_root) {

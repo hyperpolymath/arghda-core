@@ -383,19 +383,13 @@ fn scan(
         include_root,
         entry_modules: &roots,
     };
-    let exts = backend.extensions();
-
     let mut reports = Vec::new();
     for entry in WalkDir::new(include_root)
         .into_iter()
         .filter_map(|e| e.ok())
     {
         let path = entry.path();
-        let is_source = path
-            .extension()
-            .and_then(|s| s.to_str())
-            .is_some_and(|e| exts.contains(&e));
-        if !is_source {
+        if !arghda_core::prover::is_proof_source(backend.as_ref(), path) {
             continue;
         }
         let report =
