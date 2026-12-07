@@ -298,9 +298,14 @@ pub fn is_proof_source(backend: &dyn Backend, path: &std::path::Path) -> bool {
         .extension()
         .and_then(std::ffi::OsStr::to_str)
         .is_some_and(|e| backend.extensions().contains(&e));
-    let is_config = path
-        .file_name()
+    has_ext && !is_build_config(backend, path)
+}
+
+/// Whether `path` names one of `backend`'s build-configuration files
+/// ([`Backend::build_config_files`]). Enumeration skips these through
+/// [`is_proof_source`]; a direct `check` or `promote` refuses them.
+pub fn is_build_config(backend: &dyn Backend, path: &std::path::Path) -> bool {
+    path.file_name()
         .and_then(std::ffi::OsStr::to_str)
-        .is_some_and(|n| backend.build_config_files().contains(&n));
-    has_ext && !is_config
+        .is_some_and(|n| backend.build_config_files().contains(&n))
 }

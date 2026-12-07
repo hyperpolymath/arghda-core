@@ -541,6 +541,17 @@ fn check_verdict(
     arghda_core::diagnostic::LintReport,
     &'static str,
 )> {
+    // A build-configuration file (Lean's `lakefile.lean`) is not a proof
+    // module: refuse it before linting or running the tool, so neither
+    // `check` nor `promote` can report a verdict for it.
+    if arghda_core::prover::is_build_config(backend, file) {
+        anyhow::bail!(
+            "{} is {} build configuration, not a proof module; check the modules it builds instead",
+            file.display(),
+            backend.name()
+        );
+    }
+
     // The orphan rule self-skips when the file is its own root, which is
     // exactly what a single-file check wants.
     let rules = backend.lint_rules(&RuleConfig::default())?;
