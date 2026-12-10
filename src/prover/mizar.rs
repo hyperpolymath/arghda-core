@@ -85,7 +85,8 @@ impl Backend for Mizar {
         None
     }
 
-    fn check_file(&self, file: &Path, include_root: &Path) -> Result<Outcome> {
+    fn check_file(&self, src: &crate::prover::ProofSource, include_root: &Path) -> Result<Outcome> {
+        let file = src.path();
         // The MML data dir is the verifier's precondition. Without it no honest
         // check is possible, so report Unavailable (with the reason) rather
         // than run a doomed verify and mislabel it Error.
@@ -485,7 +486,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let f = tmp.path().join("art.miz");
         std::fs::write(&f, "environ\nbegin\n").unwrap();
-        let out = Mizar.check_file(&f, tmp.path()).unwrap();
+        let src = crate::prover::ProofSource::new(&Mizar, &f).unwrap();
+        let out = Mizar.check_file(&src, tmp.path()).unwrap();
         assert!(matches!(
             out.verdict,
             Verdict::Proven | Verdict::Error | Verdict::Unavailable

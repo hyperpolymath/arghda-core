@@ -78,3 +78,26 @@ fn lakefile_is_not_a_proof_module() {
         "lakefile.lean became a module: {ids:?}"
     );
 }
+
+/// The direct entry points refuse a build-configuration file instead of
+/// linting it and running Lean on it. `promote` goes through the same
+/// `check_verdict`, so it refuses too. The refusal comes before the tool
+/// runs, so this needs no Lean install.
+#[test]
+fn check_refuses_lakefile() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lean-lake");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_arghda"))
+        .args(["check", "--backend", "lean4"])
+        .arg(root.join("lakefile.lean"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "check accepted lakefile.lean: {stderr}"
+    );
+    assert!(
+        stderr.contains("build configuration, not a proof module"),
+        "{stderr}"
+    );
+}

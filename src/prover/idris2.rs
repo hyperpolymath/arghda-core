@@ -55,7 +55,8 @@ impl Backend for Idris2 {
         Some("%default total")
     }
 
-    fn check_file(&self, file: &Path, include_root: &Path) -> Result<Outcome> {
+    fn check_file(&self, src: &crate::prover::ProofSource, include_root: &Path) -> Result<Outcome> {
+        let file = src.path();
         let output = Command::new("idris2")
             .arg("--check")
             .arg("--source-dir")
@@ -264,7 +265,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let f = tmp.path().join("Main.idr");
         std::fs::write(&f, "module Main\n\nmain : IO ()\nmain = pure ()\n").unwrap();
-        let out = Idris2.check_file(&f, tmp.path()).unwrap();
+        let src = crate::prover::ProofSource::new(&Idris2, &f).unwrap();
+        let out = Idris2.check_file(&src, tmp.path()).unwrap();
         if out.available {
             assert!(matches!(out.verdict, Verdict::Proven | Verdict::Error));
             assert_eq!(out.ok, out.verdict == Verdict::Proven);

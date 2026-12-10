@@ -29,7 +29,7 @@
 //! * None of this can make a result better than it was: an `Error` becomes
 //!   `Error` or `Environment`, never `Proven`.
 
-use super::{Backend, Outcome, Verdict};
+use super::{Backend, Outcome, ProofSource, Verdict};
 use anyhow::Result;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -79,14 +79,24 @@ enum Health {
     Broken(Verdict, String),
 }
 
-/// Run `backend` on `file`. If the verdict is [`Verdict::Error`] and the
+/// Run `backend` on `src`. If the verdict is [`Verdict::Error`] and the
 /// backend's canary also fails, report the environment as broken instead.
+///
+/// Refuses a [`ProofSource`] classified for a different backend: its file
+/// was accepted under another backend's extensions and build files.
 pub fn check_with_canary(
     backend: &dyn Backend,
-    file: &Path,
+    src: &ProofSource,
     include_root: &Path,
 ) -> Result<Outcome> {
-    let out = backend.check_file(file, include_root)?;
+    anyhow::ensure!(
+        src.backend() == backend.name(),
+        "{} was classified as a proof source for `{}`, not `{}`",
+        src.path().display(),
+        src.backend(),
+        backend.name()
+    );
+    let out = backend.check_file(src, include_root)?;
     if out.verdict != Verdict::Error {
         return Ok(out);
     }
@@ -143,10 +153,23 @@ fn run_canary(backend: &dyn Backend, canary: Canary) -> Health {
             Verdict::Error,
             format!("could not write {}: {e}", path.display()),
         ),
-        Ok(()) => match backend.check_file(&path, &work) {
-            Ok(o) if o.verdict == Verdict::Proven => Health::Works,
-            Ok(o) => Health::Broken(o.verdict, o.output_tail),
-            Err(e) => Health::Broken(Verdict::Error, format!("{e:#}")),
+        // The canary goes through the same gate as any file: every
+        // backend's canary is one of its own proof sources (pinned by
+        // `each_canary_is_a_proof_source_of_its_backend`).
+        Ok(()) => match ProofSource::new(backend, &path) {
+            Err(why) => Health::Broken(
+                Verdict::Error,
+                format!(
+                    "canary {} is not a proof source for `{}` ({why:?})",
+                    path.display(),
+                    backend.name()
+                ),
+            ),
+            Ok(src) => match backend.check_file(&src, &work) {
+                Ok(o) if o.verdict == Verdict::Proven => Health::Works,
+                Ok(o) => Health::Broken(o.verdict, o.output_tail),
+                Err(e) => Health::Broken(Verdict::Error, format!("{e:#}")),
+            },
         },
     };
     // Only the directory this function created is removed.
@@ -232,9 +255,12 @@ mod tests {
             BackendKind::Assistant
         }
         fn extensions(&self) -> &'static [&'static str] {
-            &["fake"]
+            // `v`: this fake runs the Rocq canary, which must be one of its
+            // proof sources like any real backend's canary.
+            &["fake", "v"]
         }
-        fn check_file(&self, file: &Path, _: &Path) -> Result<Outcome> {
+        fn check_file(&self, src: &crate::prover::ProofSource, _: &Path) -> Result<Outcome> {
+            let file = src.path();
             let is_canary = file.file_name().and_then(|n| n.to_str()) == Some("ArghdaCanary.v");
             if is_canary {
                 self.canary_runs
@@ -282,6 +308,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn each_canary_is_a_proof_source_of_its_backend() {
+        // `health` runs a canary only through `ProofSource::new`, so a
+        // canary its own backend would refuse could never vouch for it.
+        use crate::prover::{Agda, AgdaCubical, Coq, Idris2, Isabelle, Lean, Mizar, Smt};
+        let backends: Vec<Box<dyn Backend>> = vec![
+            Box::new(Agda),
+            Box::new(AgdaCubical),
+            Box::new(Idris2),
+            Box::new(Lean),
+            Box::new(Coq),
+            Box::new(Isabelle),
+            Box::new(Mizar),
+            Box::new(Smt::z3()),
+            Box::new(Smt::cvc5()),
+        ];
+        for b in &backends {
+            if let Some(c) = b.canary() {
+                assert!(
+                    ProofSource::new(b.as_ref(), Path::new(c.file_name)).is_ok(),
+                    "{}: canary {} is not one of its proof sources",
+                    b.name(),
+                    c.file_name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_source_classified_for_another_backend_is_refused() {
+        // Classified under Lean's rules, then handed to another backend:
+        // refused before that backend's tool (or canary) runs.
+        let lean = ProofSource::new(&crate::prover::Lean, Path::new("Demo.lean")).unwrap();
+        let b = Fake::with("other-backend", false, Verdict::Proven);
+        let err = check_with_canary(&b, &lean, Path::new(".")).unwrap_err();
+        assert!(
+            format!("{err}").contains("proof source for `lean4`, not `other-backend`"),
+            "{err}"
+        );
+        assert_eq!(runs(&b), 0);
+    }
+
     fn runs(f: &Fake) -> usize {
         f.canary_runs.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -303,7 +371,12 @@ mod tests {
         {
             let names = ["p0", "p1", "p2", "p3", "p4", "p5"];
             let b = Fake::with(names[i], true, v);
-            let out = check_with_canary(&b, Path::new("f.fake"), Path::new(".")).unwrap();
+            let out = check_with_canary(
+                &b,
+                &ProofSource::new(&b, Path::new("f.fake")).unwrap(),
+                Path::new("."),
+            )
+            .unwrap();
             assert_eq!(out.verdict, v);
             assert_eq!(runs(&b), 0, "{v:?}");
         }
@@ -312,7 +385,12 @@ mod tests {
     #[test]
     fn an_error_in_a_working_environment_stands() {
         let b = Fake::new("fake-works", false);
-        let out = check_with_canary(&b, Path::new("bad.fake"), Path::new(".")).unwrap();
+        let out = check_with_canary(
+            &b,
+            &ProofSource::new(&b, Path::new("bad.fake")).unwrap(),
+            Path::new("."),
+        )
+        .unwrap();
         assert_eq!(out.verdict, Verdict::Error);
         assert!(out.available);
         assert_eq!(out.output_tail, "boom");
@@ -325,7 +403,12 @@ mod tests {
         // 2026-12-01 (audit decision 10).
         let b = Fake::new("fake-broken", true);
         for _ in 0..3 {
-            let out = check_with_canary(&b, Path::new("bad.fake"), Path::new(".")).unwrap();
+            let out = check_with_canary(
+                &b,
+                &ProofSource::new(&b, Path::new("bad.fake")).unwrap(),
+                Path::new("."),
+            )
+            .unwrap();
             assert_eq!(out.verdict, Verdict::Environment);
             assert!(out.available && !out.ok);
             assert_eq!(out.exit_code, Some(1), "the file's own exit code is kept");
@@ -344,7 +427,12 @@ mod tests {
         // tool counts as present (it ran; it could not judge), so `check`
         // and `reason` do not treat it as a missing tool.
         let b = Fake::new("fake-broken-env", true);
-        let out = check_with_canary(&b, Path::new("bad.fake"), Path::new(".")).unwrap();
+        let out = check_with_canary(
+            &b,
+            &ProofSource::new(&b, Path::new("bad.fake")).unwrap(),
+            Path::new("."),
+        )
+        .unwrap();
         assert_eq!(out.verdict, Verdict::Environment);
         assert!(out.available, "the tool ran; it is not missing");
         assert!(!out.ok);
